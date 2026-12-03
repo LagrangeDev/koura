@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["kosa", "kosa-macros", "kosa-proto"]
+members = ["koura", "koura-macros", "koura-proto"]
 
 [workspace.package]
 edition = "2024"
@@ -21,6 +21,6 @@ thiserror = "2.0.17"
 tokio = "1.48.0"
 tokio-util = "0.7.17"
 tracing = "0.1.44"
-kosa = { version = "0.1.0", path = "kosa" }
-kosa-macros = { version = "0.1.0", path = "kosa-macros" }
-kosa-proto = { version = "0.1.0", path = "kosa-proto" }
+koura = { version = "0.1.0", path = "koura" }
+koura-macros = { version = "0.1.0", path = "koura-macros" }
+koura-proto = { version = "0.1.0", path = "koura-proto" }

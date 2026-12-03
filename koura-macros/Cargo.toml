@@ -1,0 +1,12 @@
+[package]
+name = "koura-macros"
+version = "0.1.0"
+edition.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1.0.103"
+quote = "1.0.42"
+syn = { version = "3.0.5", features = ["full"] }

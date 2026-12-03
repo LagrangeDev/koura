@@ -1,7 +1,0 @@
-[package]
-name = "kosa-proto"
-version = "0.1.0"
-edition.workspace = true
-
-[dependencies]
-prost = { workspace = true, features = ["derive"] }
