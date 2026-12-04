@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::Duration};
+use std::time::Duration;
 
 use bytes::Bytes;
 use koura::{
@@ -18,7 +18,7 @@ use opentelemetry_sdk::{
     Resource,
     metrics::{PeriodicReader, SdkMeterProvider},
 };
-use silk_codec::{convert_audio_to_pcm, encode_silk};
+use koura_media::{MediaSource, silk};
 use tokio::{fs, time};
 use tracing::{Level, debug, error, info, warn};
 use tracing_subscriber::fmt::time::LocalTime;
@@ -81,12 +81,8 @@ async fn on_group_message(ctx: Context, msg: GroupMessageEvent) -> anyhow::Resul
         println!("groups: {:?}", groups);
     }
     if msg.message.to_string() == "voice" {
-        let wav_path = PathBuf::from("test.wav");
-        let pcm_path = wav_path.with_extension("pcm");
-        convert_audio_to_pcm(&wav_path, &pcm_path).unwrap();
-        let pcm_data = fs::read(&pcm_path).await.unwrap();
-        let silk_data = encode_silk(pcm_data, 24000, 24000, true).unwrap();
-        let local_voice = LocalVoice::from_bytes(silk_data.into()).await.unwrap();
+        let encoded = silk::encode(MediaSource::path("test.wav")).await.unwrap();
+        let local_voice = LocalVoice::from_bytes(encoded.data).await.unwrap();
         if let Ok(voice) = bot
             .upload_private_voice(msg.member_uin, local_voice)
             .await

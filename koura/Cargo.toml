@@ -50,10 +50,10 @@ tokio-util = { workspace = true, features = ["full"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
+koura-media = { workspace = true, features = ["ffmpeg-static", "tokio"] }
 opentelemetry-appender-tracing = "0.31.1"
 opentelemetry-otlp = "0.31.0"
 opentelemetry_sdk = { version = "0.31.0", features = ["rt-tokio"] }
-silk-codec = { version = "0.3.0", features = ["ffmpeg-static", "ffmpeg-tracing"] }
 tracing-opentelemetry = "0.32.1"
 tracing-subscriber = { version = "0.3.22", features = ["local-time"] }
 

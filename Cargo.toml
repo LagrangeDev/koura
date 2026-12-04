@@ -1,12 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["koura", "koura-macros", "koura-proto"]
+members = ["koura", "koura-macros", "koura-media", "koura-proto"]
 
 [workspace.package]
 edition = "2024"
 
 [workspace.dependencies]
-actix = "0.13.5"
 ahash = "0.8.12"
 anyhow = "1.0.100"
 async-trait = "0.1.89"
@@ -23,4 +22,5 @@ tokio-util = "0.7.17"
 tracing = "0.1.44"
 koura = { version = "0.1.0", path = "koura" }
 koura-macros = { version = "0.1.0", path = "koura-macros" }
+koura-media = { version = "0.1.0", path = "koura-media" }
 koura-proto = { version = "0.1.0", path = "koura-proto" }
