@@ -26,7 +26,7 @@ enum_dispatch = "0.3.13"
 flate2 = "1.1.5"
 futures-util = { workspace = true, features = ["sink"] }
 hex = { workspace = true }
-imagesize = "0.15.0"
+imagesize = { version = "0.15.0", default-features = false, features = ["jpeg", "png", "webp", "bmp", "tiff", "gif"] }
 internment = { version = "0.8.6", features = ["arc", "serde"] }
 inventory = "0.3.21"
 jiff = { workspace = true }

@@ -1,8 +1,12 @@
-use std::{collections::VecDeque, fmt::Display, path::Path};
+use std::{
+    collections::VecDeque,
+    fmt::Display,
+    io::{BufReader, Cursor, Read, Seek, SeekFrom},
+    path::Path,
+};
 
 use bytes::Bytes;
 use digest::Digest;
-use imagesize::ImageSize;
 use koura_proto::{
     message::v2::{CommonElem, Elem},
     service::v2::{FileInfo, FileType, MsgInfo},
@@ -18,8 +22,11 @@ use crate::{
         MessageDecode, MessageDecodeCommonElem, MessageEncode, RichMedia, RichMediaExt,
         utils::extract_info,
     },
-    stream_hash, try_parse_hash,
-    utils::{image, image::Format, io::AsyncStream},
+    try_parse_hash,
+    utils::{
+        image::{self, Format, ImageMeta},
+        io::AsyncStream,
+    },
 };
 
 #[derive(Debug, Clone, Default)]
@@ -187,24 +194,93 @@ impl RichMediaExt for LocalImage {
     }
 }
 
+fn hash_reader<R: Read>(reader: &mut R) -> std::io::Result<(usize, [u8; 16], [u8; 20])> {
+    let mut md5_hasher = Md5::new();
+    let mut sha1_hasher = Sha1::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut size = 0usize;
+
+    loop {
+        let count = reader.read(&mut buf)?;
+        if count == 0 {
+            break;
+        }
+        let chunk = &buf[..count];
+        md5_hasher.update(chunk);
+        sha1_hasher.update(chunk);
+        size += count;
+    }
+
+    Ok((
+        size,
+        md5_hasher.finalize().into(),
+        sha1_hasher.finalize().into(),
+    ))
+}
+
 impl LocalImage {
     pub async fn from_path(path: impl AsRef<Path>) -> anyhow::Result<Self> {
-        let mut file = File::open(path).await?;
-        let mut md5_hasher = Md5::new();
-        let mut sha1_hasher = Sha1::new();
-        let (size, md5, sha1) = stream_hash!(file, md5_hasher, sha1_hasher);
-        let (format, ImageSize { width, height }) = image::decode(&mut file).await?;
+        let path = path.as_ref().to_path_buf();
+        let (file, size, md5, sha1, meta) = tokio::task::spawn_blocking(move || {
+            let file = std::fs::File::open(&path)?;
+            let mut reader = BufReader::new(file);
+            let meta = image::probe(&mut reader).unwrap_or_else(|err| {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %err,
+                    "failed to probe image metadata, falling back to default"
+                );
+                ImageMeta::default()
+            });
+
+            let mut file = reader.into_inner();
+            file.seek(SeekFrom::Start(0))?;
+            let (size, md5, sha1) = hash_reader(&mut file)?;
+            file.seek(SeekFrom::Start(0))?;
+
+            anyhow::Ok((file, size, md5, sha1, meta))
+        })
+        .await??;
+
         Ok(Self {
             size,
             summary: None,
-            md5: md5.into(),
-            sha1: sha1.into(),
-            width: width as u32,
-            height: height as u32,
-            format,
-            stream: Some(Box::new(file)),
+            md5,
+            sha1,
+            width: meta.width,
+            height: meta.height,
+            format: meta.format,
+            stream: Some(Box::new(File::from_std(file))),
             sub_type: 0,
         })
+    }
+
+    pub fn from_bytes(data: impl Into<Bytes>) -> Self {
+        let data = data.into();
+        let mut cursor = Cursor::new(data.as_ref());
+        let meta = image::probe(&mut cursor).unwrap_or_else(|err| {
+            tracing::warn!(
+                error = %err,
+                "failed to probe image metadata from bytes, falling back to default"
+            );
+            ImageMeta::default()
+        });
+
+        let size = data.len();
+        let md5 = Md5::digest(&data).into();
+        let sha1 = Sha1::digest(&data).into();
+
+        Self {
+            size,
+            summary: None,
+            md5,
+            sha1,
+            width: meta.width,
+            height: meta.height,
+            format: meta.format,
+            stream: Some(Box::new(Cursor::new(data))),
+            sub_type: 0,
+        }
     }
 
     /// 0 -> 图片
@@ -213,5 +289,90 @@ impl LocalImage {
     pub fn sub_type(mut self, sub_type: u32) -> Self {
         self.sub_type = sub_type;
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::AsyncReadExt;
+
+    use super::*;
+    use crate::utils::image::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
+
+    fn minimal_png(width: u32, height: u32) -> Vec<u8> {
+        let mut data = vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // signature
+            0x00, 0x00, 0x00, 0x0D, // IHDR length
+            b'I', b'H', b'D', b'R',
+        ];
+        data.extend_from_slice(&width.to_be_bytes());
+        data.extend_from_slice(&height.to_be_bytes());
+        data.extend_from_slice(&[0x08, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        data
+    }
+
+    #[tokio::test]
+    async fn from_bytes_valid_and_fallback() {
+        let png = minimal_png(640, 480);
+        let mut img = LocalImage::from_bytes(png.clone());
+        assert_eq!(img.format, Format::Png);
+        assert_eq!(img.width, 640);
+        assert_eq!(img.height, 480);
+        assert_eq!(img.size, png.len());
+        assert_eq!(img.md5, <[u8; 16]>::from(Md5::digest(&png)));
+        assert_eq!(img.sha1, <[u8; 20]>::from(Sha1::digest(&png)));
+
+        let mut read_back = Vec::new();
+        img.stream
+            .take()
+            .unwrap()
+            .read_to_end(&mut read_back)
+            .await
+            .unwrap();
+        assert_eq!(read_back, png);
+
+        let invalid = b"invalid image bytes".to_vec();
+        let fallback = LocalImage::from_bytes(invalid.clone());
+        assert_eq!(fallback.format, Format::Unknown);
+        assert_eq!(fallback.width, DEFAULT_WIDTH);
+        assert_eq!(fallback.height, DEFAULT_HEIGHT);
+        assert_eq!(fallback.size, invalid.len());
+    }
+
+    #[tokio::test]
+    async fn from_path_valid_and_fallback() {
+        let dir = std::env::temp_dir();
+        let valid_path = dir.join(format!("koura_test_valid_{}.png", std::process::id()));
+        let invalid_path = dir.join(format!("koura_test_invalid_{}.bin", std::process::id()));
+
+        let png = minimal_png(800, 600);
+        std::fs::write(&valid_path, &png).unwrap();
+        std::fs::write(&invalid_path, b"corrupted").unwrap();
+
+        let mut img = LocalImage::from_path(&valid_path).await.unwrap();
+        assert_eq!(img.format, Format::Png);
+        assert_eq!(img.width, 800);
+        assert_eq!(img.height, 600);
+        assert_eq!(img.size, png.len());
+        assert_eq!(img.md5, <[u8; 16]>::from(Md5::digest(&png)));
+        assert_eq!(img.sha1, <[u8; 20]>::from(Sha1::digest(&png)));
+
+        let mut read_back = Vec::new();
+        img.stream
+            .take()
+            .unwrap()
+            .read_to_end(&mut read_back)
+            .await
+            .unwrap();
+        assert_eq!(read_back, png);
+
+        let fallback = LocalImage::from_path(&invalid_path).await.unwrap();
+        assert_eq!(fallback.format, Format::Unknown);
+        assert_eq!(fallback.width, DEFAULT_WIDTH);
+        assert_eq!(fallback.height, DEFAULT_HEIGHT);
+        assert_eq!(fallback.size, b"corrupted".len());
+
+        let _ = std::fs::remove_file(&valid_path);
+        let _ = std::fs::remove_file(&invalid_path);
     }
 }
