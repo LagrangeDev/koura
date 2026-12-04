@@ -9,13 +9,6 @@ use internment::ArcIntern;
 
 pub type InternedStr = ArcIntern<String>;
 
-pub fn random_hex_string(num_bytes: usize) -> String {
-    let mut raw_bytes = vec![0u8; num_bytes];
-    rand::fill(raw_bytes.as_mut_slice());
-
-    hex::encode(raw_bytes)
-}
-
 pub fn base64_encode(input: &[u8]) -> String {
     BASE64_STANDARD.encode(input)
 }

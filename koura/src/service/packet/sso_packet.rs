@@ -10,7 +10,6 @@ use crate::{
         binary::{Prefix, Reader, ReaderError, Writer},
         compress::{CompressError, zlib_uncompress},
         crypto::tea,
-        random_hex_string,
     },
 };
 
@@ -69,7 +68,7 @@ impl SsoPacket {
                             true,
                             app_info.current_version.as_str(),
                         );
-                    Self::write_sso_reserved_field(w, metadata, session, sso_secure_info);
+                    Self::write_sso_reserved_field(w, app_info, session, sso_secure_info);
                 });
                 writer.write_bytes_with_prefix(Prefix::U32, true, self.data.as_ref());
             }
@@ -77,7 +76,7 @@ impl SsoPacket {
                 writer.write_with_prefix(Prefix::U32, true, |w| {
                     w.write_str_with_prefix(Prefix::U32, true, self.command.as_str())
                         .write_u32(4);
-                    Self::write_sso_reserved_field(w, metadata, session, sso_secure_info);
+                    Self::write_sso_reserved_field(w, app_info, session, sso_secure_info);
                 });
                 writer.write_bytes_with_prefix(Prefix::U32, true, self.data.as_ref());
             }
@@ -124,7 +123,7 @@ impl SsoPacket {
         let _protocol = reader.read_u32()?;
         let auth_flag = reader.read_u8()?;
         let _dummy = reader.read_u8()?;
-        let _uin = reader.read_string_with_prefix(Prefix::U32, true);
+        let _uin = reader.read_string_with_prefix(Prefix::U32, true)?;
 
         let encrypted = reader.bytes();
 
@@ -167,18 +166,18 @@ impl SsoPacket {
 
     pub(crate) fn write_sso_reserved_field(
         writer: &mut Writer,
-        metadata: &Metadata,
+        app_info: &AppInfo,
         session: &Session,
         sso_secure_info: Option<SsoSecureInfo>,
     ) {
         let mut reserved = SsoReserveFields {
-            trace_parent: Some(Self::generate_trace_parent()),
+            trace_parent: Some(generate_trace_parent()),
             uid: Some(session.uid()),
             sec_info: sso_secure_info,
             ..Default::default()
         };
 
-        if Protocol::ANDROID.contains(metadata.support_protocols) {
+        if app_info.protocol.intersects(Protocol::ANDROID) {
             reserved.msg_type = Some(32);
             reserved.nt_core_version = Some(100);
         }
@@ -187,8 +186,35 @@ impl SsoPacket {
         // writer.write_u32(4);
         writer.write_bytes_with_prefix(Prefix::U32, true, data);
     }
+}
 
-    pub(crate) fn generate_trace_parent() -> String {
-        format!("01-{}-{}-01", random_hex_string(16), random_hex_string(8))
+#[inline]
+fn push_hex(out: &mut String, bytes: &[u8]) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
     }
+}
+
+pub(crate) fn generate_trace_parent() -> String {
+    let mut ids = [0u8; 24];
+
+    loop {
+        rand::fill(&mut ids);
+        if ids[..16].iter().any(|&b| b != 0) && ids[16..].iter().any(|&b| b != 0) {
+            break;
+        }
+    }
+
+    let mut out = String::with_capacity(55);
+
+    out.push_str("01-");
+    push_hex(&mut out, &ids[..16]);
+    out.push('-');
+    push_hex(&mut out, &ids[16..]);
+    out.push_str("-01");
+
+    out
 }
