@@ -1,19 +1,26 @@
 #[cfg(feature = "tokio")]
 use std::future::IntoFuture;
-use std::{path::Path, time::Duration};
+use std::{
+    fs::File,
+    io::{self, BufReader, Read},
+    path::Path,
+    time::Duration,
+};
 
 use bytes::Bytes;
 pub use silk_codec::{
-    DecoderBuilder, EncoderBuilder, SUPPORTED_SAMPLE_RATES, SilkDecoder, SilkEncoder, SilkError,
-    SilkFormat, SilkInfo, TailPolicy,
+    DecoderBuilder, EncoderBuilder, FRAME_DURATION_MS, MAX_INTERNAL_FRAMES, MAX_PAYLOAD_BYTES,
+    SILK_HEADER, SUPPORTED_SAMPLE_RATES, SilkDecoder, SilkEncoder, SilkError, SilkFormat, SilkInfo,
+    TENCENT_PREFIX, TailPolicy,
 };
 
+#[cfg(feature = "ffmpeg")]
+use crate::{audio, source::MediaSource};
 #[cfg(feature = "tokio")]
 use crate::task::{MediaFuture, spawn_blocking};
 use crate::{
-    audio::{self, PcmAudio, PcmSpec},
+    audio::{PcmAudio, PcmSpec},
     error::{MediaError, Result},
-    source::MediaSource,
 };
 
 const DEFAULT_SILK_SAMPLE_RATE: u32 = 24_000;
@@ -196,6 +203,7 @@ impl EncodedSilk {
 ///
 /// Execute synchronously via [`.run()`](SilkEncode::run), or asynchronously via `.await` when the
 /// `tokio` feature is enabled.
+#[cfg(feature = "ffmpeg")]
 #[must_use = "request builders do nothing unless `.run()` or `.await` is called"]
 pub fn encode(source: impl Into<MediaSource>) -> SilkEncode {
     SilkEncode {
@@ -224,11 +232,114 @@ pub fn decode(data: impl Into<Bytes>) -> SilkDecode {
 
 /// Inspects a SILK v3 stream and returns its container format, frame count, and exact duration.
 ///
+/// Delegates to [`silk_codec::inspect_silk`], using the SILK SDK's TOC parser so multi-frame
+/// packets (40/60/80/100 ms) and DTX frames are counted accurately.
+///
 /// # Errors
 ///
 /// Returns [`MediaError::Silk`] if the buffer is not a valid SILK v3 stream.
 pub fn inspect(data: impl AsRef<[u8]>) -> Result<SilkInfo> {
     Ok(silk_codec::inspect_silk(data.as_ref())?)
+}
+
+/// Inspects a SILK v3 stream directly from any [`Read`] in `O(1)` memory.
+///
+/// Parses the stream header and packet framing incrementally, delegating per-packet TOC decoding
+/// to [`silk_codec::inspect_silk`] so multi-frame packets and DTX frames are accounted for
+/// identically to [`inspect`].
+///
+/// # Errors
+///
+/// Returns [`MediaError::Io`] on underlying read failures, or [`MediaError::Silk`] if the stream
+/// is malformed.
+pub fn inspect_reader<R: Read>(reader: &mut R) -> Result<SilkInfo> {
+    let format = parse_header_from_reader(reader)?;
+
+    let mut packet_buf = [0u8; SILK_HEADER.len() + 2 + MAX_PAYLOAD_BYTES];
+    packet_buf[..SILK_HEADER.len()].copy_from_slice(SILK_HEADER);
+
+    let mut packet_count = 0usize;
+    let mut frame_count = 0usize;
+    let mut internal_sample_rate_hz = None;
+
+    while let Some(first_len_byte) = read_optional_byte(reader)? {
+        let mut second_len_byte = [0u8; 1];
+        read_exact_or_silk_err(reader, &mut second_len_byte, SilkError::TruncatedPayload)?;
+
+        let len_bytes = [first_len_byte, second_len_byte[0]];
+        let raw_len = i16::from_le_bytes(len_bytes);
+        if raw_len == -1 {
+            break;
+        }
+        if raw_len < 0 {
+            return Err(SilkError::InvalidPacketLength.into());
+        }
+
+        let len = usize::try_from(raw_len).map_err(|_| SilkError::InvalidPacketLength)?;
+        if len > MAX_PAYLOAD_BYTES {
+            return Err(SilkError::DecPayloadTooLarge.into());
+        }
+
+        let payload_start = SILK_HEADER.len() + 2;
+        let payload_end = payload_start + len;
+        read_exact_or_silk_err(
+            reader,
+            &mut packet_buf[payload_start..payload_end],
+            SilkError::TruncatedPayload,
+        )?;
+
+        packet_count += 1;
+        if len == 0 {
+            // DTX comfort-noise frame represents one 20 ms frame.
+            frame_count = frame_count
+                .checked_add(1)
+                .ok_or(SilkError::InvalidPacketLength)?;
+            continue;
+        }
+
+        packet_buf[SILK_HEADER.len()..payload_start].copy_from_slice(&len_bytes);
+        let pkt_info = silk_codec::inspect_silk(&packet_buf[..payload_end])?;
+        frame_count = frame_count
+            .checked_add(pkt_info.frame_count)
+            .ok_or(SilkError::InvalidPacketLength)?;
+        if internal_sample_rate_hz.is_none() {
+            internal_sample_rate_hz = pkt_info.internal_sample_rate_hz;
+        }
+    }
+
+    let duration_ms = u64::try_from(frame_count)
+        .ok()
+        .and_then(|frames| frames.checked_mul(FRAME_DURATION_MS))
+        .ok_or(SilkError::InvalidPacketLength)?;
+
+    Ok(SilkInfo {
+        format,
+        packet_count,
+        frame_count,
+        internal_sample_rate_hz,
+        duration: Duration::from_millis(duration_ms),
+    })
+}
+
+/// Inspects a SILK v3 file from a local filesystem path.
+///
+/// # Errors
+///
+/// Returns [`MediaError::Io`] if opening or reading the file fails, or [`MediaError::Silk`] if
+/// the file is not a valid SILK v3 stream.
+pub fn inspect_path(path: impl AsRef<Path>) -> Result<SilkInfo> {
+    let file = File::open(path)?;
+    let mut reader = BufReader::new(file);
+    inspect_reader(&mut reader)
+}
+
+/// Computes the exact playback duration of a SILK v3 byte buffer.
+///
+/// # Errors
+///
+/// Returns [`MediaError::Silk`] if the buffer is not a valid SILK v3 stream.
+pub fn duration(data: impl AsRef<[u8]>) -> Result<Duration> {
+    Ok(inspect(data)?.duration)
 }
 
 /// Returns `true` if `data` starts with a standard or Tencent SILK v3 header.
@@ -238,6 +349,7 @@ pub fn is_silk(data: impl AsRef<[u8]>) -> bool {
 }
 
 /// Request builder returned by [`encode`].
+#[cfg(feature = "ffmpeg")]
 #[derive(Debug, Clone)]
 #[must_use = "request builders do nothing unless `.run()` or `.await` is called"]
 pub struct SilkEncode {
@@ -245,6 +357,7 @@ pub struct SilkEncode {
     options: SilkEncodeOptions,
 }
 
+#[cfg(feature = "ffmpeg")]
 impl SilkEncode {
     /// Applies a complete [`SilkEncodeOptions`] struct.
     pub const fn options(mut self, options: SilkEncodeOptions) -> Self {
@@ -309,7 +422,7 @@ impl SilkEncode {
     }
 }
 
-#[cfg(feature = "tokio")]
+#[cfg(all(feature = "ffmpeg", feature = "tokio"))]
 impl IntoFuture for SilkEncode {
     type Output = Result<EncodedSilk>;
     type IntoFuture = MediaFuture<EncodedSilk>;
@@ -460,4 +573,119 @@ fn encode_pcm_with_encoder(
         data: Bytes::from(silk_bytes),
         info,
     })
+}
+
+fn parse_header_from_reader<R: Read>(reader: &mut R) -> Result<SilkFormat> {
+    let Some(first) = read_optional_byte(reader)? else {
+        return Err(SilkError::InvalidHeader.into());
+    };
+
+    let mut header = [0u8; SILK_HEADER.len()];
+    let format = if first == TENCENT_PREFIX {
+        read_exact_or_silk_err(reader, &mut header, SilkError::InvalidHeader)?;
+        SilkFormat::Tencent
+    } else {
+        header[0] = first;
+        read_exact_or_silk_err(reader, &mut header[1..], SilkError::InvalidHeader)?;
+        SilkFormat::Standard
+    };
+
+    if header != SILK_HEADER {
+        return Err(SilkError::InvalidHeader.into());
+    }
+    Ok(format)
+}
+
+fn read_exact_or_silk_err<R: Read>(
+    reader: &mut R,
+    buf: &mut [u8],
+    eof_err: SilkError,
+) -> Result<()> {
+    match reader.read_exact(buf) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => Err(eof_err.into()),
+        Err(err) => Err(MediaError::Io(err)),
+    }
+}
+
+fn read_optional_byte<R: Read>(reader: &mut R) -> io::Result<Option<u8>> {
+    let mut byte = [0u8; 1];
+    loop {
+        match reader.read(&mut byte) {
+            Ok(0) => return Ok(None),
+            Ok(_) => return Ok(Some(byte[0])),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    #[test]
+    fn inspect_reader_matches_inspect_for_standard_tencent_and_dtx() {
+        let pcm = vec![0u8; 9_600]; // 200 ms @ 24 kHz mono s16le
+
+        for format in [SilkFormat::Standard, SilkFormat::Tencent] {
+            let encoded = encode_pcm(pcm.clone()).format(format).run().unwrap();
+            let from_bytes = inspect(&encoded.data).unwrap();
+            let mut cursor = Cursor::new(encoded.data.as_ref());
+            let from_reader = inspect_reader(&mut cursor).unwrap();
+            assert_eq!(from_reader, from_bytes);
+            assert_eq!(duration(&encoded.data).unwrap(), Duration::from_millis(200));
+        }
+
+        // Stream containing DTX comfort-noise 0-length frames + terminator
+        let mut dtx_stream = SILK_HEADER.to_vec();
+        dtx_stream.extend_from_slice(&0i16.to_le_bytes());
+        dtx_stream.extend_from_slice(&0i16.to_le_bytes());
+        dtx_stream.extend_from_slice(&(-1i16).to_le_bytes());
+
+        let dtx_bytes = inspect(&dtx_stream).unwrap();
+        let mut cursor = Cursor::new(dtx_stream.as_slice());
+        let dtx_reader = inspect_reader(&mut cursor).unwrap();
+        assert_eq!(dtx_reader, dtx_bytes);
+        assert_eq!(dtx_reader.frame_count, 2);
+        assert_eq!(dtx_reader.duration, Duration::from_millis(40));
+    }
+
+    #[test]
+    fn inspect_reader_rejects_malformed_streams() {
+        let mut bad_header = Cursor::new(b"not silk".as_slice());
+        assert!(matches!(
+            inspect_reader(&mut bad_header),
+            Err(MediaError::Silk(SilkError::InvalidHeader))
+        ));
+
+        let mut truncated_len = Cursor::new(b"#!SILK_V3\x05".as_slice());
+        assert!(matches!(
+            inspect_reader(&mut truncated_len),
+            Err(MediaError::Silk(SilkError::TruncatedPayload))
+        ));
+
+        let mut truncated_payload = Cursor::new(b"#!SILK_V3\x05\x00\x01\x02".as_slice());
+        assert!(matches!(
+            inspect_reader(&mut truncated_payload),
+            Err(MediaError::Silk(SilkError::TruncatedPayload))
+        ));
+
+        let mut negative_len = SILK_HEADER.to_vec();
+        negative_len.extend_from_slice(&(-2i16).to_le_bytes());
+        assert!(matches!(
+            inspect_reader(&mut Cursor::new(negative_len.as_slice())),
+            Err(MediaError::Silk(SilkError::InvalidPacketLength))
+        ));
+
+        let mut oversized = SILK_HEADER.to_vec();
+        let too_big = i16::try_from(MAX_PAYLOAD_BYTES + 1).unwrap();
+        oversized.extend_from_slice(&too_big.to_le_bytes());
+        assert!(matches!(
+            inspect_reader(&mut Cursor::new(oversized.as_slice())),
+            Err(MediaError::Silk(SilkError::DecPayloadTooLarge))
+        ));
+    }
 }

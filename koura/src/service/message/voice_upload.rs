@@ -218,11 +218,12 @@ impl Bot {
 }
 
 fn build_voice(voice: LocalVoice, msg_info: MsgInfo) -> Voice {
+    let duration = voice.duration_secs();
     Voice {
         summary: voice.summary.unwrap_or_default(),
         md5: voice.md5,
         sha1: voice.sha1,
-        duration: voice.duration.round() as u32,
+        duration,
         msg_info: msg_info.into(),
     }
 }

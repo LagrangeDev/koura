@@ -1,6 +1,35 @@
+use std::io::Read;
+
 use bytes::Bytes;
+use digest::Digest;
 use koura_proto::service::v2::{FileInfo, IndexNode, MsgInfo};
+use md5::Md5;
 use prost::Message;
+use sha1::Sha1;
+
+pub(crate) fn hash_reader<R: Read>(reader: &mut R) -> std::io::Result<(usize, [u8; 16], [u8; 20])> {
+    let mut md5_hasher = Md5::new();
+    let mut sha1_hasher = Sha1::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut size = 0usize;
+
+    loop {
+        let count = reader.read(&mut buf)?;
+        if count == 0 {
+            break;
+        }
+        let chunk = &buf[..count];
+        md5_hasher.update(chunk);
+        sha1_hasher.update(chunk);
+        size += count;
+    }
+
+    Ok((
+        size,
+        md5_hasher.finalize().into(),
+        sha1_hasher.finalize().into(),
+    ))
+}
 
 pub fn extract_info(pb: Bytes) -> anyhow::Result<(MsgInfo, IndexNode, FileInfo)> {
     let msg_info = MsgInfo::decode(pb)?;

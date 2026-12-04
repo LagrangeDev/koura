@@ -5,7 +5,8 @@ use thiserror::Error;
 /// Convenience result alias using [`MediaError`].
 pub type Result<T> = std::result::Result<T, MediaError>;
 
-/// Unified error type for all `koura-media` audio, video, `FFmpeg`, and SILK operations.
+/// Unified error type for all `koura-media` audio, video, image, `FFmpeg`, AMR, and SILK
+/// operations.
 #[derive(Error, Debug)]
 #[non_exhaustive]
 pub enum MediaError {
@@ -13,8 +14,13 @@ pub enum MediaError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     /// Underlying `FFmpeg` error.
+    #[cfg(feature = "ffmpeg")]
     #[error("ffmpeg error: {0}")]
     Ffmpeg(#[from] ffmpeg_next::Error),
+    /// Image probing error.
+    #[cfg(feature = "image")]
+    #[error("image probe error: {0}")]
+    Image(#[from] imagesize::ImageError),
     /// Invalid user-supplied configuration or parameter value.
     #[error("invalid media configuration: {0}")]
     InvalidConfig(Cow<'static, str>),
@@ -24,8 +30,8 @@ pub enum MediaError {
     /// Input container has no usable video stream.
     #[error("video stream not found")]
     NoVideoStream,
-    /// Video stream reports zero width or height.
-    #[error("video dimensions are unavailable")]
+    /// Media dimensions are missing or out of representable range.
+    #[error("media dimensions are unavailable or out of range")]
     MissingDimensions,
     /// No video frame could be decoded from the input.
     #[error("failed to decode a video frame")]
@@ -39,6 +45,12 @@ pub enum MediaError {
     /// Image encoder finished without emitting an encoded packet.
     #[error("ffmpeg encoder produced an empty packet")]
     EmptyEncodedPacket,
+    /// AMR container parsing error.
+    #[error("amr error: {0}")]
+    Amr(#[from] crate::amr::AmrError),
+    /// Input voice stream is neither a recognized SILK nor AMR format.
+    #[error("unsupported or unrecognized voice format")]
+    UnsupportedVoiceFormat,
     /// SILK codec error.
     #[cfg(feature = "silk")]
     #[error("silk codec error: {0}")]

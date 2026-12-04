@@ -1,21 +1,19 @@
+#[cfg(feature = "ffmpeg")]
 mod pcm;
 
-#[cfg(feature = "tokio")]
+#[cfg(all(feature = "ffmpeg", feature = "tokio"))]
 use std::future::IntoFuture;
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+#[cfg(feature = "ffmpeg")]
+use std::{io::Write, path::PathBuf};
+use std::{path::Path, time::Duration};
 
 use bytes::Bytes;
 
-#[cfg(feature = "tokio")]
+#[cfg(all(feature = "ffmpeg", feature = "tokio"))]
 use crate::task::{MediaFuture, spawn_blocking};
-use crate::{
-    error::{MediaError, Result},
-    source::MediaSource,
-};
+#[cfg(feature = "ffmpeg")]
+use crate::source::MediaSource;
+use crate::error::{MediaError, Result};
 
 const PCM_BYTES_PER_SAMPLE: u64 = 2;
 
@@ -92,6 +90,7 @@ impl PcmSpec {
 }
 
 /// Metadata extracted from an audio stream.
+#[cfg(feature = "ffmpeg")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioMetadata {
     /// Stream or container duration, if available.
@@ -151,6 +150,7 @@ impl PcmAudio {
 ///
 /// Execute synchronously via [`.run()`](AudioProbe::run), or asynchronously via `.await` when the
 /// `tokio` feature is enabled.
+#[cfg(feature = "ffmpeg")]
 #[must_use = "request builders do nothing unless `.run()` or `.await` is called"]
 pub fn probe(source: impl Into<MediaSource>) -> AudioProbe {
     AudioProbe {
@@ -163,6 +163,7 @@ pub fn probe(source: impl Into<MediaSource>) -> AudioProbe {
 /// Configure with [`.spec()`](PcmConversion::spec), [`.sample_rate()`](PcmConversion::sample_rate),
 /// or [`.channels()`](PcmConversion::channels), then execute via [`.run()`](PcmConversion::run),
 /// `.await`, [`.write_to()`](PcmConversion::write_to), or [`.save()`](PcmConversion::save).
+#[cfg(feature = "ffmpeg")]
 #[must_use = "request builders do nothing unless `.run()`, `.await`, `.write_to()`, or `.save()` is called"]
 pub fn to_pcm(source: impl Into<MediaSource>) -> PcmConversion {
     PcmConversion {
@@ -172,12 +173,14 @@ pub fn to_pcm(source: impl Into<MediaSource>) -> PcmConversion {
 }
 
 /// Request builder returned by [`probe`].
+#[cfg(feature = "ffmpeg")]
 #[derive(Debug, Clone)]
 #[must_use = "request builders do nothing unless `.run()` or `.await` is called"]
 pub struct AudioProbe {
     source: MediaSource,
 }
 
+#[cfg(feature = "ffmpeg")]
 impl AudioProbe {
     /// Executes the audio probe synchronously on the current thread.
     ///
@@ -189,7 +192,7 @@ impl AudioProbe {
     }
 }
 
-#[cfg(feature = "tokio")]
+#[cfg(all(feature = "ffmpeg", feature = "tokio"))]
 impl IntoFuture for AudioProbe {
     type Output = Result<AudioMetadata>;
     type IntoFuture = MediaFuture<AudioMetadata>;
@@ -200,6 +203,7 @@ impl IntoFuture for AudioProbe {
 }
 
 /// Request builder returned by [`to_pcm`].
+#[cfg(feature = "ffmpeg")]
 #[derive(Debug, Clone)]
 #[must_use = "request builders do nothing unless `.run()`, `.await`, `.write_to()`, or `.save()` is called"]
 pub struct PcmConversion {
@@ -207,6 +211,7 @@ pub struct PcmConversion {
     spec: PcmSpec,
 }
 
+#[cfg(feature = "ffmpeg")]
 impl PcmConversion {
     /// Applies a complete [`PcmSpec`].
     pub const fn spec(mut self, spec: PcmSpec) -> Self {
@@ -260,7 +265,7 @@ impl PcmConversion {
     }
 }
 
-#[cfg(feature = "tokio")]
+#[cfg(all(feature = "ffmpeg", feature = "tokio"))]
 impl IntoFuture for PcmConversion {
     type Output = Result<PcmAudio>;
     type IntoFuture = MediaFuture<PcmAudio>;
@@ -271,6 +276,7 @@ impl IntoFuture for PcmConversion {
 }
 
 /// Request builder returned by [`PcmConversion::save`].
+#[cfg(feature = "ffmpeg")]
 #[derive(Debug, Clone)]
 #[must_use = "request builders do nothing unless `.run()` or `.await` is called"]
 pub struct PcmFileExport {
@@ -279,6 +285,7 @@ pub struct PcmFileExport {
     output_path: PathBuf,
 }
 
+#[cfg(feature = "ffmpeg")]
 impl PcmFileExport {
     /// Executes the PCM file export synchronously on the current thread.
     ///
@@ -290,7 +297,7 @@ impl PcmFileExport {
     }
 }
 
-#[cfg(feature = "tokio")]
+#[cfg(all(feature = "ffmpeg", feature = "tokio"))]
 impl IntoFuture for PcmFileExport {
     type Output = Result<()>;
     type IntoFuture = MediaFuture<()>;

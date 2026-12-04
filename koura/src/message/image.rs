@@ -1,12 +1,13 @@
 use std::{
     collections::VecDeque,
     fmt::Display,
-    io::{BufReader, Cursor, Read, Seek, SeekFrom},
+    io::{BufReader, Cursor, Seek, SeekFrom},
     path::Path,
 };
 
 use bytes::Bytes;
 use digest::Digest;
+use koura_media::image::{self, ImageFormat, ImageMetadata};
 use koura_proto::{
     message::v2::{CommonElem, Elem},
     service::v2::{FileInfo, FileType, MsgInfo},
@@ -20,14 +21,35 @@ use crate::{
     common::entity::Scene,
     message::{
         MessageDecode, MessageDecodeCommonElem, MessageEncode, RichMedia, RichMediaExt,
-        utils::extract_info,
+        utils::{extract_info, hash_reader},
     },
     try_parse_hash,
-    utils::{
-        image::{self, Format, ImageMeta},
-        io::AsyncStream,
-    },
+    utils::io::AsyncStream,
 };
+
+const DEFAULT_IMAGE_WIDTH: u32 = 720;
+const DEFAULT_IMAGE_HEIGHT: u32 = 1080;
+
+const fn default_image_metadata() -> ImageMetadata {
+    ImageMetadata {
+        format: ImageFormat::Unknown,
+        width: DEFAULT_IMAGE_WIDTH,
+        height: DEFAULT_IMAGE_HEIGHT,
+    }
+}
+
+const fn pic_format_code(format: ImageFormat) -> u32 {
+    match format {
+        ImageFormat::Unknown => 0,
+        ImageFormat::Jpeg => 1000,
+        ImageFormat::Png => 1001,
+        ImageFormat::Webp => 1002,
+        ImageFormat::Jpeg2000 => 1003,
+        ImageFormat::Bmp => 1005,
+        ImageFormat::Tiff => 1006,
+        ImageFormat::Gif => 2000,
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Image {
@@ -160,7 +182,7 @@ pub struct LocalImage {
     pub(crate) sha1: [u8; 20],
     pub(crate) width: u32,
     pub(crate) height: u32,
-    pub(crate) format: Format,
+    pub(crate) format: ImageFormat,
     pub(crate) stream: Option<AsyncStream>,
 }
 
@@ -180,7 +202,7 @@ impl RichMediaExt for LocalImage {
             file_sha1: Some(sha1),
             r#type: Some(FileType {
                 r#type: Some(Self::BUSINESS_TYPE),
-                pic_format: Some(self.format as u32),
+                pic_format: Some(pic_format_code(self.format)),
                 video_format: Some(0),
                 voice_format: Some(0),
             }),
@@ -194,43 +216,19 @@ impl RichMediaExt for LocalImage {
     }
 }
 
-fn hash_reader<R: Read>(reader: &mut R) -> std::io::Result<(usize, [u8; 16], [u8; 20])> {
-    let mut md5_hasher = Md5::new();
-    let mut sha1_hasher = Sha1::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut size = 0usize;
-
-    loop {
-        let count = reader.read(&mut buf)?;
-        if count == 0 {
-            break;
-        }
-        let chunk = &buf[..count];
-        md5_hasher.update(chunk);
-        sha1_hasher.update(chunk);
-        size += count;
-    }
-
-    Ok((
-        size,
-        md5_hasher.finalize().into(),
-        sha1_hasher.finalize().into(),
-    ))
-}
-
 impl LocalImage {
     pub async fn from_path(path: impl AsRef<Path>) -> anyhow::Result<Self> {
         let path = path.as_ref().to_path_buf();
         let (file, size, md5, sha1, meta) = tokio::task::spawn_blocking(move || {
             let file = std::fs::File::open(&path)?;
             let mut reader = BufReader::new(file);
-            let meta = image::probe(&mut reader).unwrap_or_else(|err| {
+            let meta = image::probe_reader(&mut reader).unwrap_or_else(|err| {
                 tracing::warn!(
                     path = %path.display(),
                     error = %err,
                     "failed to probe image metadata, falling back to default"
                 );
-                ImageMeta::default()
+                default_image_metadata()
             });
 
             let mut file = reader.into_inner();
@@ -257,13 +255,12 @@ impl LocalImage {
 
     pub fn from_bytes(data: impl Into<Bytes>) -> Self {
         let data = data.into();
-        let mut cursor = Cursor::new(data.as_ref());
-        let meta = image::probe(&mut cursor).unwrap_or_else(|err| {
+        let meta = image::probe_bytes(&data).unwrap_or_else(|err| {
             tracing::warn!(
                 error = %err,
                 "failed to probe image metadata from bytes, falling back to default"
             );
-            ImageMeta::default()
+            default_image_metadata()
         });
 
         let size = data.len();
@@ -297,7 +294,6 @@ mod tests {
     use tokio::io::AsyncReadExt;
 
     use super::*;
-    use crate::utils::image::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
 
     fn minimal_png(width: u32, height: u32) -> Vec<u8> {
         let mut data = vec![
@@ -315,7 +311,7 @@ mod tests {
     async fn from_bytes_valid_and_fallback() {
         let png = minimal_png(640, 480);
         let mut img = LocalImage::from_bytes(png.clone());
-        assert_eq!(img.format, Format::Png);
+        assert_eq!(img.format, ImageFormat::Png);
         assert_eq!(img.width, 640);
         assert_eq!(img.height, 480);
         assert_eq!(img.size, png.len());
@@ -333,9 +329,9 @@ mod tests {
 
         let invalid = b"invalid image bytes".to_vec();
         let fallback = LocalImage::from_bytes(invalid.clone());
-        assert_eq!(fallback.format, Format::Unknown);
-        assert_eq!(fallback.width, DEFAULT_WIDTH);
-        assert_eq!(fallback.height, DEFAULT_HEIGHT);
+        assert_eq!(fallback.format, ImageFormat::Unknown);
+        assert_eq!(fallback.width, DEFAULT_IMAGE_WIDTH);
+        assert_eq!(fallback.height, DEFAULT_IMAGE_HEIGHT);
         assert_eq!(fallback.size, invalid.len());
     }
 
@@ -350,7 +346,7 @@ mod tests {
         std::fs::write(&invalid_path, b"corrupted").unwrap();
 
         let mut img = LocalImage::from_path(&valid_path).await.unwrap();
-        assert_eq!(img.format, Format::Png);
+        assert_eq!(img.format, ImageFormat::Png);
         assert_eq!(img.width, 800);
         assert_eq!(img.height, 600);
         assert_eq!(img.size, png.len());
@@ -367,9 +363,9 @@ mod tests {
         assert_eq!(read_back, png);
 
         let fallback = LocalImage::from_path(&invalid_path).await.unwrap();
-        assert_eq!(fallback.format, Format::Unknown);
-        assert_eq!(fallback.width, DEFAULT_WIDTH);
-        assert_eq!(fallback.height, DEFAULT_HEIGHT);
+        assert_eq!(fallback.format, ImageFormat::Unknown);
+        assert_eq!(fallback.width, DEFAULT_IMAGE_WIDTH);
+        assert_eq!(fallback.height, DEFAULT_IMAGE_HEIGHT);
         assert_eq!(fallback.size, b"corrupted".len());
 
         let _ = std::fs::remove_file(&valid_path);

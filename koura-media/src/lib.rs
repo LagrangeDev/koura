@@ -1,41 +1,55 @@
 //! Multimedia processing library for `koura`, providing ergonomic `FFmpeg` audio/video
-//! pipelines, optional `tracing` log bridging, optional SILK v3 voice encoding/decoding, and
-//! optional `tokio` async execution via [`IntoFuture`](std::future::IntoFuture).
+//! pipelines, lightweight image header probing, RFC 4867 AMR inspection, optional `tracing` log
+//! bridging, optional SILK v3 voice encoding/decoding/inspection, and optional `tokio` async
+//! execution via [`IntoFuture`](std::future::IntoFuture).
 //!
 //! # Architecture
 //!
-//! Domain operations live under dedicated modules and return lightweight request builders:
+//! Domain operations live under dedicated modules:
 //!
-//! - [`audio`]: probe audio metadata ([`audio::probe`]) and decode/resample to `s16le` PCM
-//!   ([`audio::to_pcm`]).
-//! - [`video`]: probe video metadata ([`video::probe`]), extract covers ([`video::cover`]),
-//!   single-pass inspection ([`video::inspect`]), and reusable sessions ([`video::Video`]).
-//! - `silk` (`feature = "silk"`): encode arbitrary audio or raw PCM into SILK v3, decode SILK to
-//!   PCM, and inspect SILK streams.
+//! - [`amr`]: inspect RFC 4867 AMR-NB / AMR-WB streams and compute exact durations without
+//!   `FFmpeg`.
+//! - [`audio`]: PCM specifications ([`audio::PcmSpec`], [`audio::PcmAudio`]), and with
+//!   `feature = "ffmpeg"`, probe audio metadata ([`audio::probe`]) and decode/resample to `s16le`
+//!   PCM ([`audio::to_pcm`]).
+//! - `image` (`feature = "image"`): probe image format and dimensions without decoding pixels.
+//! - `silk` (`feature = "silk"`): encode raw PCM (or arbitrary audio with `feature = "ffmpeg"`)
+//!   into SILK v3, decode SILK to PCM, and inspect SILK streams.
+//! - `video` (`feature = "ffmpeg"`): probe video metadata ([`video::probe`]), extract covers
+//!   ([`video::cover`]), single-pass inspection ([`video::inspect`]), and reusable sessions
+//!   ([`video::Video`]).
+//! - [`voice`]: unified lightweight duration/metadata inspection for SILK v3 and AMR streams.
 //!
 //! Every request builder supports synchronous execution via `.run()`, and when the `tokio` feature
 //! is enabled, can be directly `.await`ed on a Tokio runtime (dispatched to
 //! `tokio::task::spawn_blocking`).
 
+pub mod amr;
 pub mod audio;
 pub mod error;
+#[cfg(feature = "ffmpeg")]
 mod ffmpeg;
+#[cfg(feature = "image")]
+pub mod image;
 #[cfg(feature = "silk")]
 pub mod silk;
 pub mod source;
 #[cfg(feature = "tokio")]
 mod task;
+#[cfg(feature = "ffmpeg")]
 pub mod video;
+pub mod voice;
 
 pub use error::{MediaError, Result};
-#[cfg(feature = "tracing")]
+#[cfg(all(feature = "ffmpeg", feature = "tracing"))]
 pub use ffmpeg::tracing::install_ffmpeg_tracing;
+#[cfg(feature = "ffmpeg")]
 pub use ffmpeg::{FfmpegLogLevel, set_ffmpeg_log_level};
 pub use source::MediaSource;
 #[cfg(feature = "tokio")]
 pub use task::MediaFuture;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ffmpeg"))]
 mod tests {
     use std::f64::consts::TAU;
 
