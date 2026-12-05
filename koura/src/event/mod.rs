@@ -1,43 +1,19 @@
-use std::fmt::Debug;
-
+pub use bus::EventBus;
 pub(crate) use context::EventContext;
-pub(crate) use dispatcher::Dispatcher;
 pub use kick::KickEvent;
 pub use login::{SessionExpired, SessionUpdated};
 pub use message::{GroupMessageEvent, PrivateMessageEvent};
+pub use push::{PushContext, PushHandler, PushRouter};
 pub use status::{BotOffline, BotOnline, OfflineReason};
 
-use crate::{
-    service::{PacketEnv, packet::sso_packet::SsoPacket},
-    utils::marker::CommandMarker,
-};
-
+mod bus;
 mod context;
-mod dispatcher;
-mod empty;
 mod kick;
 mod login;
 mod message;
-mod push_message;
+mod push;
 mod status;
 
 pub trait Event: Clone + Send + Sync + 'static {
     const NAME: &'static str;
-}
-
-pub(crate) type EventHandlerFn =
-    fn(&SsoPacket, &EventContext, &PacketEnv<'_>) -> anyhow::Result<()>;
-
-pub(crate) struct EventEntry {
-    pub(crate) creator: fn() -> (&'static str, EventHandlerFn),
-}
-
-inventory::collect!(EventEntry);
-
-pub(crate) trait PushHandler: Debug + Clone + Send + Sync + CommandMarker {
-    fn handle(
-        packet: &SsoPacket,
-        ctx: &EventContext,
-        env: &PacketEnv<'_>,
-    ) -> anyhow::Result<()>;
 }

@@ -21,9 +21,9 @@ use crate::message::utils::hash_reader;
 use crate::{
     common::entity::Scene,
     message::{
-        MessageDecodeCommonElem, MessageEncode, RichMedia, RichMediaExt, utils::extract_info,
+        MessageDecodeCommonElem, MessageEncode, RichMedia, RichMediaExt,
+        utils::{extract_info, parse_hash},
     },
-    try_parse_hash,
     utils::io::AsyncStream,
 };
 
@@ -66,7 +66,7 @@ impl MessageDecodeCommonElem for Voice {
     const SERVICE_TYPE: u32 = 48;
     const CATEGORY: u32 = 2;
 
-    fn decode_commom_elem(
+    fn decode_common_elem(
         pb_elem: Bytes,
         _elem: Elem,
         _elems: &mut VecDeque<Elem>,
@@ -92,8 +92,8 @@ impl MessageDecodeCommonElem for Voice {
                 .and_then(|t| t.text_summary.as_ref())
                 .cloned()
                 .unwrap_or_default(),
-            md5: try_parse_hash!(file_hash.unwrap_or_default())?,
-            sha1: try_parse_hash!(file_sha1.unwrap_or_default())?,
+            md5: parse_hash(file_hash.as_deref().unwrap_or_default())?,
+            sha1: parse_hash(file_sha1.as_deref().unwrap_or_default())?,
             duration: time.unwrap_or_default(),
             opaque: Some(pb_elem),
         }))

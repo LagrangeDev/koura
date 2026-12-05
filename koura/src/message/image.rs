@@ -26,9 +26,8 @@ use crate::{
     common::entity::Scene,
     message::{
         MessageDecode, MessageDecodeCommonElem, MessageEncode, RichMedia, RichMediaExt,
-        utils::extract_info,
+        utils::{extract_info, parse_hash},
     },
-    try_parse_hash,
     utils::io::AsyncStream,
 };
 
@@ -137,28 +136,15 @@ impl MessageEncode for Image {
         let pb_elem = self
             .opaque
             .ok_or_else(|| anyhow::anyhow!("image is missing opaque msg_info payload"))?;
-        let elems = vec![
-            // 这个应该是兼容旧客户端的，如果带上第一个elem，bot收到的消息是两个图片，暂时移除这个elem
-            // match scene {
-            //     Scene::Private(_, _) => Elem {
-            //         not_online_image: Some(NotOnlineImage::decode(self.compact.clone())?),
-            //         ..Default::default()
-            //     },
-            //     Scene::Group(_) => Elem {
-            //         custom_face: Some(CustomFace::decode(self.compact.clone())?),
-            //         ..Default::default()
-            //     },
-            // },
-            Elem {
-                common_elem: Some(CommonElem {
-                    service_type: Some(48),
-                    pb_elem: Some(pb_elem),
-                    #[allow(clippy::identity_op)]
-                    business_type: Some(scene.business_type() * 10 + 0),
-                }),
-                ..Default::default()
-            },
-        ];
+        let elems = vec![Elem {
+            common_elem: Some(CommonElem {
+                service_type: Some(48),
+                pb_elem: Some(pb_elem),
+                #[allow(clippy::identity_op)]
+                business_type: Some(scene.business_type() * 10 + 0),
+            }),
+            ..Default::default()
+        }];
         Ok(elems)
     }
 }
@@ -173,7 +159,7 @@ impl MessageDecode for Image {
             let pbres = custom_face.pb_reserve.clone().unwrap_or_default();
             Ok(Some(Self {
                 name: custom_face.file_path().to_string(),
-                file_uuid: "".to_string(),
+                file_uuid: String::new(),
                 sub_type: pbres.sub_type.unwrap_or_default() as u32,
                 summary: pbres.summary.unwrap_or_default(),
                 md5: custom_face.md5().try_into()?,
@@ -192,7 +178,7 @@ impl MessageDecodeCommonElem for Image {
     const SERVICE_TYPE: u32 = 48;
     const CATEGORY: u32 = 0;
 
-    fn decode_commom_elem(
+    fn decode_common_elem(
         pb_elem: Bytes,
         _elem: Elem,
         _elems: &mut VecDeque<Elem>,
@@ -224,8 +210,8 @@ impl MessageDecodeCommonElem for Image {
                 .and_then(|t| t.text_summary.as_ref())
                 .cloned()
                 .unwrap_or_default(),
-            md5: try_parse_hash!(file_hash.unwrap_or_default())?,
-            sha1: try_parse_hash!(file_sha1.unwrap_or_default())?,
+            md5: parse_hash(file_hash.as_deref().unwrap_or_default())?,
+            sha1: parse_hash(file_sha1.as_deref().unwrap_or_default())?,
             width: width.unwrap_or_default(),
             height: height.unwrap_or_default(),
             opaque: Some(pb_elem),

@@ -1,8 +1,7 @@
 use bytes::Bytes;
 use koura_macros::oidb_command;
 use koura_proto::service::v2::{
-    ExtBizInfo, FileInfo, MsgInfo, Ntv2RichMediaHighwayExt, Ntv2RichMediaResp, PicExtBizInfo,
-    PttExtBizInfo,
+    ExtBizInfo, FileInfo, MsgInfo, Ntv2RichMediaResp, PicExtBizInfo, PttExtBizInfo, UploadResp,
 };
 use prost::Message;
 
@@ -32,8 +31,7 @@ pub(crate) struct GroupVoiceUploadReq {
 
 #[derive(Debug)]
 pub(crate) struct VoiceUploadResp {
-    msg_info: MsgInfo,
-    ext: Option<Ntv2RichMediaHighwayExt>,
+    upload: UploadResp,
 }
 
 impl OidbServiceRequest for PrivateVoiceUploadReq {
@@ -79,10 +77,7 @@ fn decode_voice_upload_resp(data: Bytes) -> anyhow::Result<VoiceUploadResp> {
     let upload = resp
         .upload
         .ok_or_else(|| anyhow::anyhow!("empty upload response"))?;
-    Ok(VoiceUploadResp {
-        ext: gen_ext(upload.clone()),
-        msg_info: upload.msg_info.unwrap_or_default(),
-    })
+    Ok(VoiceUploadResp { upload })
 }
 
 pub(super) async fn upload_private_voice(
@@ -150,21 +145,18 @@ impl Bot {
         uin: i64,
         mut voice: LocalVoice,
     ) -> anyhow::Result<Voice> {
-        let upload_resp = upload_private_voice(
-            &self.service,
-            uin,
-            self.friends().get_uid_required(uin)?.to_string(),
-            &voice,
-        )
-        .await?;
+        let highway = self.require_highway()?;
+        let uid = self.resolve_uid_required(uin)?.to_string();
+        let upload_resp = upload_private_voice(&self.service, uin, uid, &voice).await?;
         let mut stream = voice
             .stream
             .take()
             .ok_or_else(|| anyhow::anyhow!("stream empty"))?;
 
-        if let Some(ext) = upload_resp.ext {
-            self.highway
+        if let Some(ext) = gen_ext(&upload_resp.upload, highway.block_size() as u32) {
+            highway
                 .upload(
+                    &self.service,
                     1007,
                     &mut stream,
                     voice.size,
@@ -172,9 +164,9 @@ impl Bot {
                     Some(ext.encode_to_vec().into()),
                 )
                 .await?;
-        };
+        }
 
-        Ok(build_voice(voice, upload_resp.msg_info))
+        Ok(build_voice(voice, upload_resp.upload.msg_info.unwrap_or_default()))
     }
 
     /// 上传群聊语音
@@ -183,15 +175,17 @@ impl Bot {
         group: i64,
         mut voice: LocalVoice,
     ) -> anyhow::Result<Voice> {
+        let highway = self.require_highway()?;
         let upload_resp = upload_group_voice(&self.service, group, &voice).await?;
         let mut stream = voice
             .stream
             .take()
             .ok_or_else(|| anyhow::anyhow!("stream empty"))?;
 
-        if let Some(ext) = upload_resp.ext {
-            self.highway
+        if let Some(ext) = gen_ext(&upload_resp.upload, highway.block_size() as u32) {
+            highway
                 .upload(
+                    &self.service,
                     1008,
                     &mut stream,
                     voice.size,
@@ -199,9 +193,9 @@ impl Bot {
                     Some(ext.encode_to_vec().into()),
                 )
                 .await?;
-        };
+        }
 
-        Ok(build_voice(voice, upload_resp.msg_info))
+        Ok(build_voice(voice, upload_resp.upload.msg_info.unwrap_or_default()))
     }
 }
 

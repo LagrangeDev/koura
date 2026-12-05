@@ -108,12 +108,9 @@ impl Bot {
         uin: i64,
         voice: &Voice,
     ) -> anyhow::Result<String> {
+        let uid = self.resolve_uid_required(uin)?.to_string();
         self.service
-            .get_private_voice_download_url(
-                uin,
-                self.friends().get_uid_required(uin)?.to_string(),
-                voice,
-            )
+            .get_private_voice_download_url(uin, uid, voice)
             .await
     }
 

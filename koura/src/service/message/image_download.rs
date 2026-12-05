@@ -108,12 +108,9 @@ impl Bot {
         uin: i64,
         image: &Image,
     ) -> anyhow::Result<String> {
+        let uid = self.resolve_uid_required(uin)?.to_string();
         self.service
-            .get_private_image_download_url(
-                uin,
-                self.friends().get_uid_required(uin)?.to_string(),
-                image,
-            )
+            .get_private_image_download_url(uin, uid, image)
             .await
     }
 

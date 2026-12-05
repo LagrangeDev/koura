@@ -99,39 +99,6 @@ fn expand_oidb_command_tokens(
     Ok(expand)
 }
 
-pub(crate) fn expand_push_handler_impl(
-    attr: TokenStream,
-    item: TokenStream,
-) -> syn::Result<TokenStream2> {
-    let cmd_lit: LitStr = syn::parse(attr)?;
-    let input_struct: ItemStruct = syn::parse(item)?;
-    expand_push_handler_tokens(&input_struct, &cmd_lit)
-}
-
-fn expand_push_handler_tokens(
-    input_struct: &ItemStruct,
-    cmd_lit: &LitStr,
-) -> syn::Result<TokenStream2> {
-    let struct_name = &input_struct.ident;
-    let (_, ty_generics, _) = input_struct.generics.split_for_impl();
-    let command_impl = expand_command_impl(&Item::Struct(input_struct.clone()), cmd_lit)?;
-
-    let expand = quote! {
-        #input_struct
-
-        #command_impl
-
-        inventory::submit! {
-            crate::event::EventEntry {
-                creator: || {
-                    (#cmd_lit, <#struct_name #ty_generics as crate::event::PushHandler>::handle)
-                }
-            }
-        }
-    };
-    Ok(expand)
-}
-
 fn expand_command_impl(input_item: &Item, cmd_lit: &LitStr) -> syn::Result<TokenStream2> {
     let (name, generics) = match input_item {
         Item::Struct(item) => (&item.ident, &item.generics),
@@ -161,7 +128,6 @@ mod tests {
 
     use super::{
         OidbCommandArgs, expand_command_impl, expand_command_tokens, expand_oidb_command_tokens,
-        expand_push_handler_tokens,
     };
 
     #[test]
@@ -247,22 +213,5 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(expanded.contains("const RESERVED : u32 = 1"));
-    }
-
-    #[test]
-    fn push_event_tokens_register_inventory_creator() {
-        let input_struct: ItemStruct = parse_quote! {
-            pub struct PushMessage<T>(T);
-        };
-        let cmd_lit: LitStr = parse_quote!("PushMessage");
-
-        let expanded = expand_push_handler_tokens(&input_struct, &cmd_lit)
-            .unwrap()
-            .to_string();
-        assert!(expanded.contains("inventory :: submit !"));
-        assert!(expanded.contains("crate :: event :: EventEntry"));
-        assert!(
-            expanded.contains("< PushMessage < T > as crate :: event :: PushHandler > :: handle")
-        );
     }
 }

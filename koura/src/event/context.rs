@@ -3,43 +3,46 @@ use std::{
     sync::{Arc, OnceLock, Weak},
 };
 
-use ahash::AHashMap;
-use anyhow::Context as _;
+use tokio_util::task::TaskTracker;
 use tracing::trace;
 
 use crate::{
-    common::Bot,
-    event::{Event, EventEntry, EventHandlerFn, dispatcher::Dispatcher},
+    common::{Bot, Extensions},
+    event::{Event, EventBus, PushContext, PushRouter},
     service::{PacketEnv, packet::sso_packet::SsoPacket},
 };
 
 pub struct EventContext {
-    dispatcher: Dispatcher,
+    router: PushRouter,
+    bus: EventBus,
+    extensions: Arc<Extensions>,
+    tasks: TaskTracker,
     bot: OnceLock<Weak<Bot>>,
-    pub(crate) events: AHashMap<&'static str, EventHandlerFn>,
 }
 
 impl Debug for EventContext {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EventContext")
             .field("bound", &self.bot.get().is_some())
-            .finish_non_exhaustive()
+            .field("router", &self.router)
+            .field("bus", &self.bus)
+            .finish()
     }
 }
 
 impl EventContext {
-    pub(crate) fn new(dispatcher: Dispatcher) -> Self {
-        let mut events = AHashMap::new();
-
-        for entry in inventory::iter::<EventEntry> {
-            let (cmd, decode_fn) = (entry.creator)();
-            events.insert(cmd, decode_fn);
-        }
-
+    pub(crate) fn new(
+        router: PushRouter,
+        bus: EventBus,
+        extensions: Arc<Extensions>,
+        tasks: TaskTracker,
+    ) -> Self {
         Self {
-            dispatcher,
+            router,
+            bus,
+            extensions,
+            tasks,
             bot: OnceLock::new(),
-            events,
         }
     }
 
@@ -47,26 +50,27 @@ impl EventContext {
         let _ = self.bot.set(bot);
     }
 
-    pub(crate) fn bot(&self) -> Option<Arc<Bot>> {
-        self.bot.get().and_then(Weak::upgrade)
-    }
-
     pub(crate) fn emit<E: Event>(&self, event: E) {
         let Some(bot) = self.bot.get().and_then(Weak::upgrade) else {
             trace!(event = E::NAME, "bot not bound, drop event");
             return;
         };
-        self.dispatcher.emit(bot, event);
+        self.bus.emit(bot, &self.tasks, event);
     }
 
     pub(crate) fn decode(&self, packet: SsoPacket, env: &PacketEnv<'_>) -> anyhow::Result<()> {
-        match self.events.get(packet.command.as_str()) {
-            None => {
-                trace!("no event found for {}", packet.command);
-                Ok(())
-            }
-            Some(decode_fn) => decode_fn(&packet, self, env)
-                .with_context(|| format!("push event decode error, cmd: {}", packet.command)),
-        }
+        let Some(bot) = self.bot.get().and_then(Weak::upgrade) else {
+            trace!(command = %packet.command, "bot not bound, drop push packet");
+            return Ok(());
+        };
+        let ctx = PushContext {
+            packet: &packet,
+            env,
+            bot: &bot,
+            events: &self.bus,
+            extensions: &self.extensions,
+            tasks: &self.tasks,
+        };
+        self.router.dispatch(&ctx)
     }
 }

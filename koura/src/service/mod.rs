@@ -13,6 +13,7 @@ pub use context::ServiceContext;
 pub use login::LoginServiceExt;
 pub use message::MessageServiceExt;
 pub use oidb::{OidbCommandMarker, OidbError, OidbServiceRequest};
+pub use packet::sso_packet::SsoPacket;
 use strum::FromRepr;
 pub use system::SystemServiceExt;
 use thiserror::Error;

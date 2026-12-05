@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tokio::fs;
 
 use crate::{
-    common::{Bot, SsoAuth},
+    common::SsoAuth,
     utils::crypto::ecdh::EcdhClient,
 };
 
@@ -189,21 +189,6 @@ impl Distribution<Session> for StandardUniform {
         };
         session.sync_sso_auth();
         session
-    }
-}
-
-impl Bot {
-    pub fn uin(&self) -> i64 {
-        self.session.uin()
-    }
-
-    pub fn uid(&self) -> String {
-        self.session.uid()
-    }
-
-    pub fn can_fast_login(&self) -> bool {
-        let sigs = self.session.wlogin_sigs.load();
-        !sigs.a2.is_empty() && !sigs.d2.is_empty()
     }
 }
 

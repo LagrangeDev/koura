@@ -793,10 +793,10 @@ mod tests {
     };
     use crate::{
         common::{
-            Protocol,
+            Extensions, Protocol,
             network::{LengthCodec, NetworkConfig, Packet},
         },
-        event::{Dispatcher, EventContext},
+        event::{EventBus, EventContext, PushRouter},
         service::{EncryptType, Metadata, RequestType, packet::sso_packet::SsoPacket},
     };
 
@@ -811,7 +811,12 @@ mod tests {
         PacketContext::connect_with(
             Arc::new(test_app_info()),
             session.sso_auth_store(),
-            Arc::new(EventContext::new(Dispatcher::new())),
+            Arc::new(EventContext::new(
+                PushRouter::new(),
+                EventBus::new(),
+                Arc::new(Extensions::new()),
+                tokio_util::task::TaskTracker::new(),
+            )),
             cfg,
         )
         .await

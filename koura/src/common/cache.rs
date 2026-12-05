@@ -36,9 +36,8 @@ impl Hash for UidKey {
     }
 }
 
-pub(crate) struct Cache {
-    service: Arc<ServiceContext>,
-
+#[derive(Default)]
+pub struct Cache {
     friend_lock: Mutex<()>,
     group_lock: DashMap<i64, Arc<Mutex<()>>>,
     group_info_lock: Mutex<()>,
@@ -50,30 +49,22 @@ pub(crate) struct Cache {
 }
 
 impl Cache {
-    pub(crate) fn new(service: Arc<ServiceContext>) -> Self {
-        Self {
-            service,
-            friend_lock: Default::default(),
-            group_lock: Default::default(),
-            group_info_lock: Default::default(),
-            friend_cache: Default::default(),
-            group_cache: Default::default(),
-            strangers: Default::default(),
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    pub(super) fn friends(&self) -> Arc<FriendCache> {
+    pub fn friends(&self) -> Arc<FriendCache> {
         self.friend_cache.load_full()
     }
 
-    pub(super) fn groups(&self) -> Arc<GroupCache> {
+    pub fn groups(&self) -> Arc<GroupCache> {
         self.group_cache.clone()
     }
 
     /// 刷新好友列表缓存
-    pub(super) async fn refresh_friends(&self) -> anyhow::Result<(usize, usize)> {
+    pub async fn refresh_friends(&self, service: &ServiceContext) -> anyhow::Result<(usize, usize)> {
         let _guard = self.friend_lock.lock().await;
-        let (friends, categories) = self.service.fetch_friends().await?;
+        let (friends, categories) = service.fetch_friends().await?;
         let (friends_count, categories_count) = (friends.len(), categories.len());
         let mut new_uid2uin: AHashMap<UidKey, i64> = AHashMap::with_capacity(friends_count);
         let mut new_friends: AHashMap<i64, Friend> = AHashMap::with_capacity(friends_count);
@@ -95,9 +86,9 @@ impl Cache {
     }
 
     /// 刷新群列表缓存
-    pub(super) async fn refresh_group_info(&self) -> anyhow::Result<usize> {
+    pub async fn refresh_group_info(&self, service: &ServiceContext) -> anyhow::Result<usize> {
         let _guard = self.group_info_lock.lock().await;
-        let groups = self.service.fetch_groups().await?;
+        let groups = service.fetch_groups().await?;
         let groups_count = groups.len();
         let mut new_groups: AHashMap<i64, Group> = AHashMap::with_capacity(groups_count);
         for group in groups {
@@ -108,14 +99,18 @@ impl Cache {
     }
 
     /// 刷新群成员缓存
-    pub(super) async fn refresh_group_members(&self, group: i64) -> anyhow::Result<usize> {
+    pub async fn refresh_group_members(
+        &self,
+        service: &ServiceContext,
+        group: i64,
+    ) -> anyhow::Result<usize> {
         let lock = self
             .group_lock
             .entry(group)
             .or_insert_with(|| Arc::new(Mutex::new(())))
             .clone();
         let _guard = lock.lock().await;
-        let members = self.service.fetch_members(group).await?;
+        let members = service.fetch_members(group).await?;
         let members_count = members.len();
         let mut new_members: AHashMap<i64, Arc<GroupMember>> =
             AHashMap::with_capacity(members_count);

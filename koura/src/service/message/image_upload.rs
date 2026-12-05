@@ -3,7 +3,7 @@ use koura_macros::oidb_command;
 use koura_proto::{
     message::v2::CustomFacePbReserve1,
     service::v2::{
-        ExtBizInfo, FileInfo, MsgInfo, Ntv2RichMediaHighwayExt, Ntv2RichMediaResp, PicExtBizInfo,
+        ExtBizInfo, FileInfo, MsgInfo, Ntv2RichMediaResp, PicExtBizInfo, UploadResp,
     },
 };
 use prost::Message;
@@ -34,8 +34,7 @@ pub(crate) struct GroupImageUploadReq {
 
 #[derive(Debug)]
 pub(crate) struct ImageUploadResp {
-    msg_info: MsgInfo,
-    ext: Option<Ntv2RichMediaHighwayExt>,
+    upload: UploadResp,
 }
 
 impl OidbServiceRequest for PrivateImageUploadReq {
@@ -81,10 +80,7 @@ fn decode_image_upload_resp(data: Bytes) -> anyhow::Result<ImageUploadResp> {
     let upload = resp
         .upload
         .ok_or_else(|| anyhow::anyhow!("empty upload response"))?;
-    Ok(ImageUploadResp {
-        ext: gen_ext(upload.clone()),
-        msg_info: upload.msg_info.unwrap_or_default(),
-    })
+    Ok(ImageUploadResp { upload })
 }
 
 pub(super) async fn upload_private_image(
@@ -159,21 +155,18 @@ impl Bot {
         uin: i64,
         mut image: LocalImage,
     ) -> anyhow::Result<Image> {
-        let upload_resp = upload_private_image(
-            &self.service,
-            uin,
-            self.friends().get_uid_required(uin)?.to_string(),
-            &image,
-        )
-        .await?;
+        let highway = self.require_highway()?;
+        let uid = self.resolve_uid_required(uin)?.to_string();
+        let upload_resp = upload_private_image(&self.service, uin, uid, &image).await?;
         let mut stream = image
             .stream
             .take()
             .ok_or_else(|| anyhow::anyhow!("stream empty"))?;
 
-        if let Some(ext) = upload_resp.ext {
-            self.highway
+        if let Some(ext) = gen_ext(&upload_resp.upload, highway.block_size() as u32) {
+            highway
                 .upload(
+                    &self.service,
                     1003,
                     &mut stream,
                     image.size,
@@ -183,7 +176,7 @@ impl Bot {
                 .await?;
         }
 
-        build_image(image, upload_resp.msg_info)
+        build_image(image, upload_resp.upload.msg_info.unwrap_or_default())
     }
 
     pub async fn upload_group_image(
@@ -191,15 +184,17 @@ impl Bot {
         group: i64,
         mut image: LocalImage,
     ) -> anyhow::Result<Image> {
+        let highway = self.require_highway()?;
         let upload_resp = upload_group_image(&self.service, group, &image).await?;
         let mut stream = image
             .stream
             .take()
             .ok_or_else(|| anyhow::anyhow!("stream empty"))?;
 
-        if let Some(ext) = upload_resp.ext {
-            self.highway
+        if let Some(ext) = gen_ext(&upload_resp.upload, highway.block_size() as u32) {
+            highway
                 .upload(
+                    &self.service,
                     1004,
                     &mut stream,
                     image.size,
@@ -209,7 +204,7 @@ impl Bot {
                 .await?;
         }
 
-        build_image(image, upload_resp.msg_info)
+        build_image(image, upload_resp.upload.msg_info.unwrap_or_default())
     }
 }
 

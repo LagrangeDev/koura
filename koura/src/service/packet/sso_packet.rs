@@ -28,12 +28,12 @@ pub enum DecodeError {
 }
 
 #[derive(Debug, Default, Clone)]
-pub(crate) struct SsoPacket {
-    pub(crate) command: String,
-    pub(crate) data: Bytes,
-    pub(crate) sequence: i32,
-    pub(crate) ret_code: i32,
-    pub(crate) extra: String,
+pub struct SsoPacket {
+    pub command: String,
+    pub data: Bytes,
+    pub sequence: i32,
+    pub ret_code: i32,
+    pub extra: String,
 }
 
 impl SsoPacket {

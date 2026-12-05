@@ -168,12 +168,13 @@ pub(super) async fn qrcode_login(ctx: &ServiceContext) -> anyhow::Result<LoginRe
 
 impl Bot {
     pub async fn qrcode_login(&self) -> anyhow::Result<()> {
+        let session = self.require_session()?.clone();
         let mut resp = qrcode_login(&self.service).await?;
 
         let bot_info_data = resp.tlvs.remove(&0x11A);
         let login_resp_data = resp.tlvs.remove(&0x543);
 
-        self.session.update_bot_info(|info| {
+        session.update_bot_info(|info| {
             if let Some(data) = &bot_info_data {
                 let mut reader = Reader::new(data.clone());
                 let _face_id = reader.read_u16()?;
@@ -195,7 +196,7 @@ impl Bot {
             Ok(())
         })?;
 
-        self.session.update_wlogin_sigs(|sigs| {
+        session.update_wlogin_sigs(|sigs| {
             for (code, value) in &resp.tlvs {
                 match code {
                     0x103 => sigs.st_web = value.clone(),
@@ -229,9 +230,7 @@ impl Bot {
             Ok(())
         })?;
 
-        self.event.emit(SessionUpdated {
-            session: self.session.clone(),
-        });
+        self.emit(SessionUpdated { session });
         Ok(())
     }
 }

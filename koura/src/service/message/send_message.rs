@@ -131,7 +131,7 @@ impl Bot {
         uin: i64,
         messages: MessageChain,
     ) -> anyhow::Result<u64> {
-        let uid = self.friends().get_uid_required(uin)?.to_string();
+        let uid = self.resolve_uid_required(uin)?.to_string();
         self.service.send_private_message(uin, uid, messages).await
     }
 

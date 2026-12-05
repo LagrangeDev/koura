@@ -1,11 +1,10 @@
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 
 use ahash::AHashMap;
 use bytes::Bytes;
 use koura_macros::command;
 use koura_proto::service::v2::{C501ReqBody, C501RspBody, SubCmd0x501ReqBody};
 use prost::Message;
-use reqwest::Url;
 
 use crate::{
     common::Protocol,
@@ -15,9 +14,10 @@ use crate::{
 #[command("HttpConn.0x6ff_501")]
 pub(crate) struct HighwaySessionReq;
 
-pub(crate) struct HighwaySessionResp {
-    pub(crate) servers: AHashMap<u32, Vec<Url>>,
-    pub(crate) sig_session: Bytes,
+#[derive(Debug, Clone)]
+pub struct HighwaySessionResp {
+    pub servers: AHashMap<u32, Vec<SocketAddr>>,
+    pub sig_session: Bytes,
 }
 
 impl ServiceRequest for HighwaySessionReq {
@@ -49,23 +49,18 @@ impl ServiceRequest for HighwaySessionReq {
         .into())
     }
 
-    fn decode(data: Bytes, env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
+    fn decode(data: Bytes, _env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
         let resp = C501RspBody::decode(data)?;
         if let Some(body) = resp.rsp_body {
-            let mut servers: AHashMap<u32, Vec<Url>> = AHashMap::with_capacity(body.addrs.len());
+            let mut servers: AHashMap<u32, Vec<SocketAddr>> =
+                AHashMap::with_capacity(body.addrs.len());
             for srv_addr in body.addrs {
                 let mut addresses = Vec::with_capacity(srv_addr.addrs.len());
                 for addr in srv_addr.addrs {
                     let ip = Ipv4Addr::from(addr.ip.unwrap_or_default().to_le_bytes());
-                    addresses.push(Url::parse(
-                        format!(
-                            "http://{}:{}/cgi-bin/httpconn?htcmd=0x6FF0087&uin={}",
-                            ip,
-                            addr.port.unwrap_or_default(),
-                            env.auth.uin
-                        )
-                        .as_str(),
-                    )?)
+                    let port = u16::try_from(addr.port.unwrap_or_default())
+                        .map_err(|_| anyhow::anyhow!("invalid highway port: {:?}", addr.port))?;
+                    addresses.push(SocketAddr::from((ip, port)));
                 }
                 servers.insert(srv_addr.service_type.unwrap_or_default(), addresses);
             }

@@ -1,42 +1,11 @@
-use koura_macros::push_handler;
-use koura_proto::service::v2::KickNtReq;
-use prost::Message;
-
-use crate::{
-    event::{Event, EventContext, PushHandler},
-    service::{PacketEnv, packet::sso_packet::SsoPacket},
-};
-
-#[derive(Debug, Clone)]
-#[push_handler("trpc.qq_new_tech.status_svc.StatusService.KickNT")]
-struct KickNT;
+use crate::event::Event;
 
 #[derive(Debug, Clone)]
 pub struct KickEvent {
     pub title: String,
     pub info: String,
 }
+
 impl Event for KickEvent {
     const NAME: &'static str = "kick_nt";
-}
-
-impl PushHandler for KickNT {
-    fn handle(
-        packet: &SsoPacket,
-        ctx: &EventContext,
-        _env: &PacketEnv<'_>,
-    ) -> anyhow::Result<()> {
-        let e = KickNtReq::decode(packet.data.as_ref())?;
-        let title = e.tips_title.unwrap_or_default();
-        let info = e.tips_info.unwrap_or_default();
-
-        ctx.emit(KickEvent {
-            title: title.clone(),
-            info: info.clone(),
-        });
-        if let Some(bot) = ctx.bot() {
-            bot.handle_kick(title, info);
-        }
-        Ok(())
-    }
 }

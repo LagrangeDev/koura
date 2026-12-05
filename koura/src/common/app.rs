@@ -3,7 +3,7 @@ use std::{fmt::Debug, future::Future, sync::Arc};
 use crate::{
     common::Bot,
     event::{
-        BotOffline, BotOnline, Dispatcher, Event, GroupMessageEvent, PrivateMessageEvent,
+        BotOffline, BotOnline, Event, EventBus, GroupMessageEvent, PrivateMessageEvent,
         SessionExpired, SessionUpdated,
     },
 };
@@ -25,30 +25,30 @@ impl<S> Context<S> {
 }
 
 pub struct App<S = ()> {
-    dispatcher: Dispatcher,
+    bus: EventBus,
     state: Arc<S>,
 }
 
 impl App<()> {
     pub fn new() -> Self {
         Self {
-            dispatcher: Dispatcher::new(),
+            bus: EventBus::new(),
             state: Arc::new(()),
         }
     }
 
     pub fn with_state<S: Send + Sync + 'static>(self, state: S) -> App<S> {
         App {
-            dispatcher: self.dispatcher,
+            bus: self.bus,
             state: Arc::new(state),
         }
     }
 }
 
 impl<S: Send + Sync + 'static> App<S> {
-    /// Registers a handler whose errors are logged by the dispatcher.
+    /// Registers a handler whose errors are logged by the event bus.
     /// Each handler can return its own error type.
-    pub fn on<E, F, Fut, Err>(self, f: F) -> Self
+    pub fn on<E, F, Fut, Err>(mut self, f: F) -> Self
     where
         E: Event,
         F: Fn(Context<S>, E) -> Fut + Send + Sync + 'static,
@@ -56,7 +56,7 @@ impl<S: Send + Sync + 'static> App<S> {
         Err: Debug,
     {
         let state = self.state.clone();
-        self.dispatcher.register::<E, _, _, Err>(move |bot, ev| {
+        self.bus.register::<E, _, _, Err>(move |bot, ev| {
             f(
                 Context {
                     bot,
@@ -122,8 +122,8 @@ impl<S: Send + Sync + 'static> App<S> {
         self.on::<BotOffline, F, Fut, Err>(f)
     }
 
-    pub(crate) fn into_dispatcher(self) -> Dispatcher {
-        self.dispatcher
+    pub(crate) fn into_event_bus(self) -> EventBus {
+        self.bus
     }
 }
 

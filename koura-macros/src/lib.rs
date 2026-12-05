@@ -13,13 +13,6 @@ pub fn tlv(attr: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 #[proc_macro_attribute]
-pub fn push_handler(attr: TokenStream, item: TokenStream) -> TokenStream {
-    command::expand_push_handler_impl(attr, item)
-        .unwrap_or_else(Error::into_compile_error)
-        .into()
-}
-
-#[proc_macro_attribute]
 pub fn command(attr: TokenStream, item: TokenStream) -> TokenStream {
     command::expand_command(attr, item)
         .unwrap_or_else(Error::into_compile_error)

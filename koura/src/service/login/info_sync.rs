@@ -124,7 +124,6 @@ impl Bot {
                 #[cfg(feature = "opentelemetry")]
                 Some(resp.message),
             );
-            self.start_sso_heartbeat();
             self.emit(BotOnline);
             Ok(())
         } else {

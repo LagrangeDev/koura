@@ -51,14 +51,8 @@ pub(crate) fn extract_info(pb: &[u8]) -> anyhow::Result<(MsgInfo, IndexNode, Fil
     Ok((msg_info, index_node, file_info))
 }
 
-#[macro_export]
-macro_rules! try_parse_hash {
-    ($val:expr) => {
-        try_parse_hash!($val, "parse hash error")
-    };
-    ($val:expr, $msg:expr) => {
-        hex::decode($val)?
-            .try_into()
-            .map_err(|e| anyhow::anyhow!("{}, raw data {:?}", $msg, e))
-    };
+pub(crate) fn parse_hash<const N: usize>(hex_str: &str) -> anyhow::Result<[u8; N]> {
+    hex::decode(hex_str)?
+        .try_into()
+        .map_err(|raw| anyhow::anyhow!("parse hash error (expected {N} bytes), raw data {raw:?}"))
 }

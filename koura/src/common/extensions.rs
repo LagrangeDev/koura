@@ -37,6 +37,23 @@ impl Extensions {
             .and_then(|boxed| boxed.downcast_ref::<T>())
     }
 
+    pub fn get_mut<T: Send + Sync + 'static>(&mut self) -> Option<&mut T> {
+        self.map
+            .get_mut(&TypeId::of::<T>())
+            .and_then(|boxed| boxed.downcast_mut::<T>())
+    }
+
+    pub fn get_or_insert_with<T: Send + Sync + 'static>(
+        &mut self,
+        f: impl FnOnce() -> T,
+    ) -> &mut T {
+        self.map
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Box::new(f()))
+            .downcast_mut::<T>()
+            .expect("extensions TypeId collision")
+    }
+
     pub fn contains<T: Send + Sync + 'static>(&self) -> bool {
         self.map.contains_key(&TypeId::of::<T>())
     }
@@ -54,5 +71,9 @@ impl Extensions {
 
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
+    }
+
+    pub(crate) fn extend(&mut self, other: Extensions) {
+        self.map.extend(other.map);
     }
 }

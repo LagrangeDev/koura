@@ -75,7 +75,7 @@ impl MessageDecodeCommonElem for QFace {
     const SERVICE_TYPE: u32 = 33;
     const CATEGORY: u32 = 1;
 
-    fn decode_commom_elem(
+    fn decode_common_elem(
         pb_elem: Bytes,
         _elem: Elem,
         _elems: &mut VecDeque<Elem>,
@@ -181,7 +181,7 @@ impl MessageDecodeCommonElem for SuperFace {
     const SERVICE_TYPE: u32 = 37;
     const CATEGORY: u32 = 1;
 
-    fn decode_commom_elem(
+    fn decode_common_elem(
         pb_elem: Bytes,
         _elem: Elem,
         _elems: &mut VecDeque<Elem>,

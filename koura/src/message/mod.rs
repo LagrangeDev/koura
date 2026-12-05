@@ -1,5 +1,4 @@
 mod at;
-mod custom;
 mod face;
 mod image;
 mod text;
@@ -16,12 +15,15 @@ use std::{
 use anyhow::Context;
 use bytes::Bytes;
 use derive_more::{Display, From, TryInto};
-use koura_proto::{message::v2::Elem, service::v2::FileInfo};
+use koura_proto::{
+    message::v2::{ContentHead, Elem, MessageBody},
+    service::v2::FileInfo,
+};
+use tracing::debug;
 
 use crate::common::entity::Scene;
 pub use crate::message::{
     at::{At, AtType},
-    custom::CustomElement,
     face::{QFace, Roshambo, SuperFace},
     image::{Image, ImageFormat, LocalImage},
     text::Text,
@@ -44,7 +46,7 @@ pub(crate) trait MessageDecodeCommonElem: Sized + Display {
     const SERVICE_TYPE: u32;
     const CATEGORY: u32;
 
-    fn decode_commom_elem(
+    fn decode_common_elem(
         pb_elem: Bytes,
         elem: Elem,
         elems: &mut VecDeque<Elem>,
@@ -69,7 +71,6 @@ pub enum Element {
     SuperFace(SuperFace),
     Image(Image),
     Voice(Voice),
-    Custom(CustomElement),
 }
 
 impl MessageEncode for Element {
@@ -81,7 +82,6 @@ impl MessageEncode for Element {
             Self::SuperFace(face) => face.encode(scene),
             Self::Image(image) => image.encode(scene),
             Self::Voice(voice) => voice.encode(scene),
-            Self::Custom(custom) => custom.encode(scene),
         }
     }
 }
@@ -171,11 +171,6 @@ impl MessageChain {
         self
     }
 
-    pub fn custom(mut self, custom: CustomElement) -> Self {
-        self.push(Element::Custom(custom));
-        self
-    }
-
     /// 消息是否为纯文本
     pub fn is_plain_text(&self) -> bool {
         self.iter().all(|e| matches!(e, Element::Text(_)))
@@ -212,7 +207,6 @@ impl MessageChain {
     }
 }
 
-// todo 要考虑部分无法发送的消息段怎么加入到messagechain
 #[derive(Debug, Clone)]
 pub struct BotMessage {
     pub random: u32,
@@ -230,4 +224,83 @@ impl Display for BotMessage {
         }
         Ok(())
     }
+}
+
+macro_rules! decode_messages {
+    ($source:expr, $data:expr, $chain:expr, [ $($msg_type:ident),* ], [ $($msg_type_common_elem:ident),* ]) => {
+        while let Some(elem) = $data.pop_front() {
+            if let Some((Some(service_type), Some(business_type))) = elem
+                .common_elem
+                .as_ref()
+                .map(|c| (c.service_type, c.business_type))
+            {
+                let pb_elem = elem
+                    .common_elem
+                    .as_ref()
+                    .and_then(|common_elem| common_elem.pb_elem.clone())
+                    .unwrap_or_default();
+                debug!(service_type = service_type, business_type = business_type, "decode message");
+                match (service_type, business_type % 10) {
+                    $(
+                        ($msg_type_common_elem::SERVICE_TYPE, $msg_type_common_elem::CATEGORY) => {
+                            if let Some(message) = $msg_type_common_elem::decode_common_elem(pb_elem, elem, &mut $data, $source)
+                                .with_context(|| format!("failed to decode common_elem message: {}", stringify!($msg_type_common_elem)))?
+                            {
+                                $chain.push(Element::$msg_type_common_elem(message));
+                            }
+                        }
+                    )*
+                    (service_type, category) => {
+                        debug!(service_type = service_type, category = category, "unknown message")
+                    }
+                }
+                continue;
+            } else {
+                $(
+                    if let Some(message) = $msg_type::decode(&elem, &mut $data, $source)
+                        .with_context(|| format!("failed to decode message: {}", stringify!($msg_type)))?
+                    {
+                        $chain.push(Element::$msg_type(message));
+                        continue;
+                    }
+                )*
+            }
+        }
+    };
+}
+
+pub(crate) fn decode_message(
+    scene: Scene,
+    content_head: ContentHead,
+    message_body: MessageBody,
+) -> anyhow::Result<BotMessage> {
+    let chain = if let Some(elems) = message_body.rich_text.map(|rich_text| rich_text.elems) {
+        parse_elements(&scene, elems)?
+    } else {
+        MessageChain::default()
+    };
+
+    Ok(BotMessage {
+        random: content_head.random.unwrap_or_default(),
+        sequence: content_head.sequence.unwrap_or_default(),
+        client_sequence: content_head.client_sequence.unwrap_or_default(),
+        message_id: content_head.msg_uid.unwrap_or_default(),
+        scene,
+        messages: chain,
+    })
+}
+
+pub(crate) fn parse_elements(scene: &Scene, elems: Vec<Elem>) -> anyhow::Result<MessageChain> {
+    let mut elems = VecDeque::from(elems);
+    let mut chain = MessageChain::default();
+
+    decode_messages!(
+        scene,
+        elems,
+        chain,
+        [At, Text, QFace, Image],
+        [QFace, SuperFace, Image, Voice]
+    );
+
+    Ok(chain)
 }
