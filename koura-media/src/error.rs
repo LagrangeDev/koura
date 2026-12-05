@@ -46,9 +46,15 @@ pub enum MediaError {
     #[error("ffmpeg encoder produced an empty packet")]
     EmptyEncodedPacket,
     /// AMR container parsing error.
+    #[cfg(feature = "voice-inspect")]
     #[error("amr error: {0}")]
     Amr(#[from] crate::amr::AmrError),
+    /// Pure-Rust SILK v3 stream inspection error.
+    #[cfg(feature = "voice-inspect")]
+    #[error("silk inspect error: {0}")]
+    SilkInspect(#[from] crate::silk::SilkInspectError),
     /// Input voice stream is neither a recognized SILK nor AMR format.
+    #[cfg(feature = "voice-inspect")]
     #[error("unsupported or unrecognized voice format")]
     UnsupportedVoiceFormat,
     /// SILK codec error.

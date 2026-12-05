@@ -5,10 +5,10 @@ use prost::Message;
 
 use crate::{
     common::{AppInfo, Bot, Protocol, Session, entity::Scene},
-    extract_index_node,
     message::{LocalVoice, Voice},
     service::{
-        OidbServiceRequest, ServiceContext, message::utils::parse_download_url,
+        OidbServiceRequest, ServiceContext,
+        message::utils::{extract_index_node, parse_download_url},
         packet::nt_v2_richmedia::build_download_request,
     },
 };
@@ -87,7 +87,7 @@ impl ServiceContext {
         voice: &Voice,
     ) -> anyhow::Result<VoiceDownloadResp> {
         let req = PrivateVoiceDownloadReq {
-            node: extract_index_node!(voice),
+            node: extract_index_node(voice.opaque.as_deref(), 0)?,
             ext: None,
             scene: Scene::Private(uin, uid),
         };
@@ -100,7 +100,7 @@ impl ServiceContext {
         voice: &Voice,
     ) -> anyhow::Result<VoiceDownloadResp> {
         let req = GroupVoiceDownloadReq {
-            node: extract_index_node!(voice),
+            node: extract_index_node(voice.opaque.as_deref(), 0)?,
             ext: None,
             scene: Scene::Group(group),
         };

@@ -243,7 +243,7 @@ fn build_image(local_image: LocalImage, msg_info: MsgInfo) -> anyhow::Result<Ima
         sha1: local_image.sha1,
         width: local_image.width,
         height: local_image.height,
-        msg_info: msg_info.into(),
+        opaque: Some(msg_info.encode_to_vec().into()),
     };
     Ok(image)
 }

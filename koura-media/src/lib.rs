@@ -7,23 +7,25 @@
 //!
 //! Domain operations live under dedicated modules:
 //!
-//! - [`amr`]: inspect RFC 4867 AMR-NB / AMR-WB streams and compute exact durations without
-//!   `FFmpeg`.
+//! - `amr` (`feature = "voice-inspect"`): inspect RFC 4867 AMR-NB / AMR-WB streams and compute
+//!   exact durations without `FFmpeg`.
 //! - [`audio`]: PCM specifications ([`audio::PcmSpec`], [`audio::PcmAudio`]), and with
 //!   `feature = "ffmpeg"`, probe audio metadata ([`audio::probe`]) and decode/resample to `s16le`
 //!   PCM ([`audio::to_pcm`]).
 //! - `image` (`feature = "image"`): probe image format and dimensions without decoding pixels.
-//! - `silk` (`feature = "silk"`): encode raw PCM (or arbitrary audio with `feature = "ffmpeg"`)
-//!   into SILK v3, decode SILK to PCM, and inspect SILK streams.
+//! - `silk` (`feature = "voice-inspect"` for pure-Rust frame scanning; `feature = "silk"` for
+//!   encoding/decoding via `silk-codec` and arbitrary audio transcoding with `feature = "ffmpeg"`).
 //! - `video` (`feature = "ffmpeg"`): probe video metadata ([`video::probe`]), extract covers
 //!   ([`video::cover`]), single-pass inspection ([`video::inspect`]), and reusable sessions
 //!   ([`video::Video`]).
-//! - [`voice`]: unified lightweight duration/metadata inspection for SILK v3 and AMR streams.
+//! - `voice` (`feature = "voice-inspect"`): unified pure-Rust duration/metadata inspection for
+//!   SILK v3 and AMR streams.
 //!
 //! Every request builder supports synchronous execution via `.run()`, and when the `tokio` feature
 //! is enabled, can be directly `.await`ed on a Tokio runtime (dispatched to
 //! `tokio::task::spawn_blocking`).
 
+#[cfg(feature = "voice-inspect")]
 pub mod amr;
 pub mod audio;
 pub mod error;
@@ -31,13 +33,14 @@ pub mod error;
 mod ffmpeg;
 #[cfg(feature = "image")]
 pub mod image;
-#[cfg(feature = "silk")]
+#[cfg(feature = "voice-inspect")]
 pub mod silk;
 pub mod source;
 #[cfg(feature = "tokio")]
 mod task;
 #[cfg(feature = "ffmpeg")]
 pub mod video;
+#[cfg(feature = "voice-inspect")]
 pub mod voice;
 
 pub use error::{MediaError, Result};

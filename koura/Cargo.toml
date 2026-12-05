@@ -4,6 +4,8 @@ version = "0.1.0"
 edition.workspace = true
 
 [features]
+default = ["media-probe"]
+media-probe = ["dep:koura-media"]
 opentelemetry = ["dep:opentelemetry"]
 
 [dependencies]
@@ -20,7 +22,7 @@ bytes = { workspace = true, features = ["serde"] }
 cbc = { version = "0.2.0", features = ["alloc", "block-padding"] }
 dashmap = "6.1.0"
 delegate = "0.13.5"
-derive_more = { version = "2.1.1", features = ["display"] }
+derive_more = { version = "2.1.1", features = ["display", "from", "try_into"] }
 digest = "0.11.0"
 flate2 = "1.1.5"
 futures-util = { workspace = true, features = ["sink"] }
@@ -29,7 +31,7 @@ internment = { version = "0.8.6", features = ["arc", "serde"] }
 inventory = "0.3.21"
 jiff = { workspace = true }
 koura-macros = { workspace = true }
-koura-media = { workspace = true, default-features = false, features = ["image", "silk"] }
+koura-media = { workspace = true, default-features = false, features = ["image", "voice-inspect"], optional = true }
 koura-proto = { workspace = true }
 md-5 = "0.11.0"
 num-bigint = "0.4.6"
@@ -59,3 +61,4 @@ tracing-subscriber = { version = "0.3.22", features = ["local-time"] }
 
 [[example]]
 name = "example_login"
+required-features = ["media-probe"]

@@ -1,41 +1,41 @@
+use std::{collections::VecDeque, fmt::Display, io::Cursor, time::Duration};
+#[cfg(feature = "media-probe")]
 use std::{
-    collections::VecDeque,
-    fmt::Display,
-    io::{BufReader, Cursor, Seek, SeekFrom},
+    io::{BufReader, Seek, SeekFrom},
     path::Path,
-    time::Duration,
 };
 
 use bytes::Bytes;
 use digest::Digest;
-use koura_media::voice;
 use koura_proto::{
     message::v2::{CommonElem, Elem},
-    service::v2::{FileInfo, FileType, MsgInfo},
+    service::v2::{FileInfo, FileType},
 };
 use md5::Md5;
-use prost::Message;
 use sha1::Sha1;
+#[cfg(feature = "media-probe")]
 use tokio::fs::File;
 
+#[cfg(feature = "media-probe")]
+use crate::message::utils::hash_reader;
 use crate::{
     common::entity::Scene,
     message::{
-        MessageDecodeCommonElem, MessageEncode, RichMedia, RichMediaExt,
-        utils::{extract_info, hash_reader},
+        MessageDecodeCommonElem, MessageEncode, RichMedia, RichMediaExt, utils::extract_info,
     },
     try_parse_hash,
     utils::io::AsyncStream,
 };
 
 /// 语音消息
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Voice {
     pub summary: String,
     pub md5: [u8; 16],
     pub sha1: [u8; 20],
     pub duration: u32,
-    pub(crate) msg_info: Box<MsgInfo>,
+    /// 协议层透传的原始 `MsgInfo` 编码字节
+    pub opaque: Option<Bytes>,
 }
 
 impl Display for Voice {
@@ -46,10 +46,13 @@ impl Display for Voice {
 
 impl MessageEncode for Voice {
     fn encode(self, scene: &Scene) -> anyhow::Result<Vec<Elem>> {
+        let pb_elem = self
+            .opaque
+            .ok_or_else(|| anyhow::anyhow!("voice is missing opaque msg_info payload"))?;
         let elems = vec![Elem {
             common_elem: Some(CommonElem {
                 service_type: Some(48),
-                pb_elem: Some(self.msg_info.encode_to_vec().into()),
+                pb_elem: Some(pb_elem),
                 #[allow(clippy::identity_op)]
                 business_type: Some(scene.business_type() * 10 + 2),
             }),
@@ -78,7 +81,7 @@ impl MessageDecodeCommonElem for Voice {
                 time,
                 ..
             },
-        ) = extract_info(pb_elem)?;
+        ) = extract_info(&pb_elem)?;
         let pic_ext_biz_info = msg_info
             .ext_biz_info
             .as_ref()
@@ -92,7 +95,7 @@ impl MessageDecodeCommonElem for Voice {
             md5: try_parse_hash!(file_hash.unwrap_or_default())?,
             sha1: try_parse_hash!(file_sha1.unwrap_or_default())?,
             duration: time.unwrap_or_default(),
-            msg_info: Box::new(msg_info),
+            opaque: Some(pb_elem),
         }))
     }
 }
@@ -138,12 +141,30 @@ impl LocalVoice {
         self.duration.as_secs_f32().round() as u32
     }
 
+    /// 使用已知的语音字节与时长构造 `LocalVoice`（不依赖 `media-probe` feature）
+    pub fn from_parts(data: impl Into<Bytes>, duration: Duration) -> Self {
+        let data = data.into();
+        let size = data.len();
+        let md5 = Md5::digest(&data).into();
+        let sha1 = Sha1::digest(&data).into();
+
+        Self {
+            size,
+            summary: None,
+            md5,
+            sha1,
+            duration,
+            stream: Some(Box::new(Cursor::new(data))),
+        }
+    }
+
+    #[cfg(feature = "media-probe")]
     pub async fn from_path(path: impl AsRef<Path>) -> anyhow::Result<Self> {
         let path = path.as_ref().to_path_buf();
         let (file, size, md5, sha1, duration) = tokio::task::spawn_blocking(move || {
             let file = std::fs::File::open(&path)?;
             let mut reader = BufReader::new(file);
-            let duration = voice::inspect_reader(&mut reader)?.duration();
+            let duration = koura_media::voice::inspect_reader(&mut reader)?.duration();
 
             let mut file = reader.into_inner();
             file.seek(SeekFrom::Start(0))?;
@@ -164,33 +185,22 @@ impl LocalVoice {
         })
     }
 
+    #[cfg(feature = "media-probe")]
     pub async fn from_bytes(data: impl Into<Bytes>) -> anyhow::Result<Self> {
         let data = data.into();
-        let duration = voice::inspect(&data)?.duration();
-        let size = data.len();
-        let md5 = Md5::digest(&data).into();
-        let sha1 = Sha1::digest(&data).into();
-
-        Ok(Self {
-            size,
-            summary: None,
-            md5,
-            sha1,
-            duration,
-            stream: Some(Box::new(Cursor::new(data))),
-        })
+        let duration = koura_media::voice::inspect(&data)?.duration();
+        Ok(Self::from_parts(data, duration))
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "media-probe"))]
 mod tests {
-    use koura_media::{amr::AMR_NB_HEADER, silk};
     use tokio::io::AsyncReadExt;
 
     use super::*;
 
     fn synthetic_amr_nb(frames: usize) -> Vec<u8> {
-        let mut data = AMR_NB_HEADER.to_vec();
+        let mut data = koura_media::amr::AMR_NB_HEADER.to_vec();
         for _ in 0..frames {
             // FT=7 (12.2 kbps) -> 1 header + 31 payload bytes = 20 ms
             data.push((7 << 3) | 0x04);
@@ -221,7 +231,9 @@ mod tests {
         assert_eq!(read_back, amr);
 
         // 1000 ms SILK v3 stream (24 kHz mono s16le = 48_000 bytes)
-        let encoded = silk::encode_pcm(vec![0u8; 48_000]).run().unwrap();
+        let encoded = koura_media::silk::encode_pcm(vec![0u8; 48_000])
+            .run()
+            .unwrap();
         let dir = std::env::temp_dir();
         let silk_path = dir.join(format!("koura_test_voice_{}.silk", std::process::id()));
         std::fs::write(&silk_path, &encoded.data).unwrap();
@@ -251,6 +263,10 @@ mod tests {
 
     #[tokio::test]
     async fn from_bytes_rejects_unknown_audio() {
-        assert!(LocalVoice::from_bytes(b"not silk or amr".to_vec()).await.is_err());
+        assert!(
+            LocalVoice::from_bytes(b"not silk or amr".to_vec())
+                .await
+                .is_err()
+        );
     }
 }

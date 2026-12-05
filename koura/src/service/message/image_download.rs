@@ -5,10 +5,10 @@ use prost::Message;
 
 use crate::{
     common::{AppInfo, Bot, Protocol, Session, entity::Scene},
-    extract_index_node,
     message::{Image, LocalImage},
     service::{
-        OidbServiceRequest, ServiceContext, message::utils::parse_download_url,
+        OidbServiceRequest, ServiceContext,
+        message::utils::{extract_index_node, parse_download_url},
         packet::nt_v2_richmedia::build_download_request,
     },
 };
@@ -87,7 +87,7 @@ impl ServiceContext {
         image: &Image,
     ) -> anyhow::Result<ImageDownloadResp> {
         let req = PrivateImageDownloadReq {
-            node: extract_index_node!(image),
+            node: extract_index_node(image.opaque.as_deref(), 0)?,
             ext: None,
             scene: Scene::Private(uin, uid),
         };
@@ -99,7 +99,7 @@ impl ServiceContext {
         image: &Image,
     ) -> anyhow::Result<ImageDownloadResp> {
         let req = GroupImageDownloadReq {
-            node: extract_index_node!(image),
+            node: extract_index_node(image.opaque.as_deref(), 0)?,
             ext: None,
             scene: Scene::Group(group),
         };

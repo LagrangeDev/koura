@@ -1,54 +1,114 @@
 use std::{
     collections::VecDeque,
-    fmt::Display,
-    io::{BufReader, Cursor, Seek, SeekFrom},
+    fmt::{Display, Formatter},
+    io::Cursor,
+};
+#[cfg(feature = "media-probe")]
+use std::{
+    io::{BufReader, Seek, SeekFrom},
     path::Path,
 };
 
 use bytes::Bytes;
 use digest::Digest;
-use koura_media::image::{self, ImageFormat, ImageMetadata};
 use koura_proto::{
     message::v2::{CommonElem, Elem},
-    service::v2::{FileInfo, FileType, MsgInfo},
+    service::v2::{FileInfo, FileType},
 };
 use md5::Md5;
-use prost::Message;
 use sha1::Sha1;
+#[cfg(feature = "media-probe")]
 use tokio::fs::File;
 
+#[cfg(feature = "media-probe")]
+use crate::message::utils::hash_reader;
 use crate::{
     common::entity::Scene,
     message::{
         MessageDecode, MessageDecodeCommonElem, MessageEncode, RichMedia, RichMediaExt,
-        utils::{extract_info, hash_reader},
+        utils::extract_info,
     },
     try_parse_hash,
     utils::io::AsyncStream,
 };
 
+#[cfg(feature = "media-probe")]
 const DEFAULT_IMAGE_WIDTH: u32 = 720;
+#[cfg(feature = "media-probe")]
 const DEFAULT_IMAGE_HEIGHT: u32 = 1080;
 
-const fn default_image_metadata() -> ImageMetadata {
-    ImageMetadata {
-        format: ImageFormat::Unknown,
-        width: DEFAULT_IMAGE_WIDTH,
-        height: DEFAULT_IMAGE_HEIGHT,
+/// 图片容器格式
+#[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
+pub enum ImageFormat {
+    #[default]
+    Unknown,
+    Jpeg,
+    Png,
+    Webp,
+    Jpeg2000,
+    Bmp,
+    Tiff,
+    Gif,
+}
+
+impl ImageFormat {
+    /// 返回常见小写扩展名
+    #[must_use]
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Jpeg | Self::Jpeg2000 => "jpg",
+            Self::Png => "png",
+            Self::Webp => "webp",
+            Self::Bmp => "bmp",
+            Self::Tiff => "tiff",
+            Self::Gif => "gif",
+        }
+    }
+
+    const fn pic_format_code(self) -> u32 {
+        match self {
+            Self::Unknown => 0,
+            Self::Jpeg => 1000,
+            Self::Png => 1001,
+            Self::Webp => 1002,
+            Self::Jpeg2000 => 1003,
+            Self::Bmp => 1005,
+            Self::Tiff => 1006,
+            Self::Gif => 2000,
+        }
     }
 }
 
-const fn pic_format_code(format: ImageFormat) -> u32 {
-    match format {
-        ImageFormat::Unknown => 0,
-        ImageFormat::Jpeg => 1000,
-        ImageFormat::Png => 1001,
-        ImageFormat::Webp => 1002,
-        ImageFormat::Jpeg2000 => 1003,
-        ImageFormat::Bmp => 1005,
-        ImageFormat::Tiff => 1006,
-        ImageFormat::Gif => 2000,
+impl Display for ImageFormat {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.extension())
     }
+}
+
+#[cfg(feature = "media-probe")]
+impl From<koura_media::image::ImageFormat> for ImageFormat {
+    fn from(format: koura_media::image::ImageFormat) -> Self {
+        match format {
+            koura_media::image::ImageFormat::Unknown => Self::Unknown,
+            koura_media::image::ImageFormat::Jpeg => Self::Jpeg,
+            koura_media::image::ImageFormat::Png => Self::Png,
+            koura_media::image::ImageFormat::Webp => Self::Webp,
+            koura_media::image::ImageFormat::Jpeg2000 => Self::Jpeg2000,
+            koura_media::image::ImageFormat::Bmp => Self::Bmp,
+            koura_media::image::ImageFormat::Tiff => Self::Tiff,
+            koura_media::image::ImageFormat::Gif => Self::Gif,
+        }
+    }
+}
+
+#[cfg(feature = "media-probe")]
+const fn default_image_metadata() -> (ImageFormat, u32, u32) {
+    (
+        ImageFormat::Unknown,
+        DEFAULT_IMAGE_WIDTH,
+        DEFAULT_IMAGE_HEIGHT,
+    )
 }
 
 #[derive(Debug, Clone, Default)]
@@ -62,17 +122,21 @@ pub struct Image {
     pub width: u32,
     pub height: u32,
 
-    pub(crate) msg_info: Box<MsgInfo>,
+    /// 协议层透传的原始 `MsgInfo` 编码字节
+    pub opaque: Option<Bytes>,
 }
 
 impl Display for Image {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "[图片]")
     }
 }
 
 impl MessageEncode for Image {
     fn encode(self, scene: &Scene) -> anyhow::Result<Vec<Elem>> {
+        let pb_elem = self
+            .opaque
+            .ok_or_else(|| anyhow::anyhow!("image is missing opaque msg_info payload"))?;
         let elems = vec![
             // 这个应该是兼容旧客户端的，如果带上第一个elem，bot收到的消息是两个图片，暂时移除这个elem
             // match scene {
@@ -88,7 +152,7 @@ impl MessageEncode for Image {
             Elem {
                 common_elem: Some(CommonElem {
                     service_type: Some(48),
-                    pb_elem: Some(self.msg_info.encode_to_vec().into()),
+                    pb_elem: Some(pb_elem),
                     #[allow(clippy::identity_op)]
                     business_type: Some(scene.business_type() * 10 + 0),
                 }),
@@ -116,7 +180,7 @@ impl MessageDecode for Image {
                 sha1: Default::default(),
                 width: custom_face.width() as u32,
                 height: custom_face.height() as u32,
-                msg_info: Default::default(),
+                opaque: None,
             }))
         } else {
             Ok(None)
@@ -145,7 +209,7 @@ impl MessageDecodeCommonElem for Image {
                 height,
                 ..
             },
-        ) = extract_info(pb_elem)?;
+        ) = extract_info(&pb_elem)?;
         let pic_ext_biz_info = msg_info
             .ext_biz_info
             .as_ref()
@@ -164,7 +228,7 @@ impl MessageDecodeCommonElem for Image {
             sha1: try_parse_hash!(file_sha1.unwrap_or_default())?,
             width: width.unwrap_or_default(),
             height: height.unwrap_or_default(),
-            msg_info: msg_info.into(),
+            opaque: Some(pb_elem),
         }))
     }
 }
@@ -202,7 +266,7 @@ impl RichMediaExt for LocalImage {
             file_sha1: Some(sha1),
             r#type: Some(FileType {
                 r#type: Some(Self::BUSINESS_TYPE),
-                pic_format: Some(pic_format_code(self.format)),
+                pic_format: Some(self.format.pic_format_code()),
                 video_format: Some(0),
                 voice_format: Some(0),
             }),
@@ -217,52 +281,14 @@ impl RichMediaExt for LocalImage {
 }
 
 impl LocalImage {
-    pub async fn from_path(path: impl AsRef<Path>) -> anyhow::Result<Self> {
-        let path = path.as_ref().to_path_buf();
-        let (file, size, md5, sha1, meta) = tokio::task::spawn_blocking(move || {
-            let file = std::fs::File::open(&path)?;
-            let mut reader = BufReader::new(file);
-            let meta = image::probe_reader(&mut reader).unwrap_or_else(|err| {
-                tracing::warn!(
-                    path = %path.display(),
-                    error = %err,
-                    "failed to probe image metadata, falling back to default"
-                );
-                default_image_metadata()
-            });
-
-            let mut file = reader.into_inner();
-            file.seek(SeekFrom::Start(0))?;
-            let (size, md5, sha1) = hash_reader(&mut file)?;
-            file.seek(SeekFrom::Start(0))?;
-
-            anyhow::Ok((file, size, md5, sha1, meta))
-        })
-        .await??;
-
-        Ok(Self {
-            size,
-            summary: None,
-            md5,
-            sha1,
-            width: meta.width,
-            height: meta.height,
-            format: meta.format,
-            stream: Some(Box::new(File::from_std(file))),
-            sub_type: 0,
-        })
-    }
-
-    pub fn from_bytes(data: impl Into<Bytes>) -> Self {
+    /// 使用已知的图片字节与元数据构造 `LocalImage`（不依赖 `media-probe` feature）
+    pub fn from_parts(
+        data: impl Into<Bytes>,
+        width: u32,
+        height: u32,
+        format: ImageFormat,
+    ) -> Self {
         let data = data.into();
-        let meta = image::probe_bytes(&data).unwrap_or_else(|err| {
-            tracing::warn!(
-                error = %err,
-                "failed to probe image metadata from bytes, falling back to default"
-            );
-            default_image_metadata()
-        });
-
         let size = data.len();
         let md5 = Md5::digest(&data).into();
         let sha1 = Sha1::digest(&data).into();
@@ -272,12 +298,68 @@ impl LocalImage {
             summary: None,
             md5,
             sha1,
-            width: meta.width,
-            height: meta.height,
-            format: meta.format,
+            width,
+            height,
+            format,
             stream: Some(Box::new(Cursor::new(data))),
             sub_type: 0,
         }
+    }
+
+    #[cfg(feature = "media-probe")]
+    pub async fn from_path(path: impl AsRef<Path>) -> anyhow::Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        let (file, size, md5, sha1, (format, width, height)) =
+            tokio::task::spawn_blocking(move || {
+                let file = std::fs::File::open(&path)?;
+                let mut reader = BufReader::new(file);
+                let meta = koura_media::image::probe_reader(&mut reader)
+                    .map(|meta| (meta.format.into(), meta.width, meta.height))
+                    .unwrap_or_else(|err| {
+                        tracing::warn!(
+                            path = %path.display(),
+                            error = %err,
+                            "failed to probe image metadata, falling back to default"
+                        );
+                        default_image_metadata()
+                    });
+
+                let mut file = reader.into_inner();
+                file.seek(SeekFrom::Start(0))?;
+                let (size, md5, sha1) = hash_reader(&mut file)?;
+                file.seek(SeekFrom::Start(0))?;
+
+                anyhow::Ok((file, size, md5, sha1, meta))
+            })
+            .await??;
+
+        Ok(Self {
+            size,
+            summary: None,
+            md5,
+            sha1,
+            width,
+            height,
+            format,
+            stream: Some(Box::new(File::from_std(file))),
+            sub_type: 0,
+        })
+    }
+
+    #[cfg(feature = "media-probe")]
+    pub fn from_bytes(data: impl Into<Bytes>) -> Self {
+        let data = data.into();
+        let (format, width, height) = koura_media::image::probe_bytes(&data)
+            .map(|meta| (meta.format.into(), meta.width, meta.height))
+            .unwrap_or_else(|err| {
+                tracing::warn!(
+                    error = %err,
+                    "failed to probe image metadata from bytes, falling back to default"
+                );
+                default_image_metadata()
+            });
+
+        Self::from_parts(data, width, height, format)
     }
 
     /// 0 -> 图片
@@ -289,7 +371,7 @@ impl LocalImage {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "media-probe"))]
 mod tests {
     use tokio::io::AsyncReadExt;
 

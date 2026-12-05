@@ -5,11 +5,10 @@ use std::{
     time::Duration,
 };
 
-#[cfg(feature = "silk")]
-use crate::silk::{self, SilkInfo};
 use crate::{
     amr::{self, AmrInfo},
     error::{MediaError, Result},
+    silk::{self, SilkInfo},
 };
 
 /// Maximum magic header length across supported voice containers (`b"#!AMR-WB_MC1.0\n"` = 15 bytes).
@@ -19,7 +18,6 @@ const MAX_VOICE_HEADER_LEN: usize = 15;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoiceInfo {
     /// SILK v3 stream (standard or Tencent container).
-    #[cfg(feature = "silk")]
     Silk(SilkInfo),
     /// AMR-NB or AMR-WB stream (RFC 4867 storage container).
     Amr(AmrInfo),
@@ -30,7 +28,6 @@ impl VoiceInfo {
     #[must_use]
     pub const fn duration(&self) -> Duration {
         match self {
-            #[cfg(feature = "silk")]
             Self::Silk(info) => info.duration,
             Self::Amr(info) => info.duration,
         }
@@ -40,7 +37,6 @@ impl VoiceInfo {
     #[must_use]
     pub const fn frame_count(&self) -> usize {
         match self {
-            #[cfg(feature = "silk")]
             Self::Silk(info) => info.frame_count,
             Self::Amr(info) => info.frame_count,
         }
@@ -56,7 +52,6 @@ impl VoiceInfo {
 pub fn inspect(data: impl AsRef<[u8]>) -> Result<VoiceInfo> {
     let bytes = data.as_ref();
 
-    #[cfg(feature = "silk")]
     if silk::is_silk(bytes) {
         return Ok(VoiceInfo::Silk(silk::inspect(bytes)?));
     }
@@ -79,7 +74,6 @@ pub fn inspect_reader<R: Read>(reader: &mut R) -> Result<VoiceInfo> {
     let n = read_up_to(reader, &mut prefix)?;
     let header = &prefix[..n];
 
-    #[cfg(feature = "silk")]
     if silk::is_silk(header) {
         let mut chained = Cursor::new(header).chain(reader);
         return Ok(VoiceInfo::Silk(silk::inspect_reader(&mut chained)?));
@@ -171,6 +165,24 @@ mod tests {
             inspect_reader(&mut cursor),
             Err(MediaError::UnsupportedVoiceFormat)
         ));
+    }
+
+    #[test]
+    fn inspect_dispatches_synthetic_silk_bytes_and_reader() {
+        let mut tencent = vec![silk::TENCENT_PREFIX];
+        tencent.extend_from_slice(silk::SILK_HEADER);
+        for _ in 0..5 {
+            tencent.extend_from_slice(&8i16.to_le_bytes());
+            tencent.resize(tencent.len() + 8, 0x22);
+        }
+
+        let from_bytes = inspect(&tencent).unwrap();
+        assert_eq!(from_bytes.duration(), Duration::from_millis(100));
+        assert_eq!(from_bytes.frame_count(), 5);
+
+        let mut cursor = Cursor::new(tencent.as_slice());
+        let from_reader = inspect_reader(&mut cursor).unwrap();
+        assert_eq!(from_reader, from_bytes);
     }
 
     #[cfg(feature = "silk")]

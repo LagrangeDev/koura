@@ -224,6 +224,6 @@ fn build_voice(voice: LocalVoice, msg_info: MsgInfo) -> Voice {
         md5: voice.md5,
         sha1: voice.sha1,
         duration,
-        msg_info: msg_info.into(),
+        opaque: Some(msg_info.encode_to_vec().into()),
     }
 }

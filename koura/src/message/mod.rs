@@ -1,4 +1,5 @@
 mod at;
+mod custom;
 mod face;
 mod image;
 mod text;
@@ -14,14 +15,15 @@ use std::{
 
 use anyhow::Context;
 use bytes::Bytes;
-use derive_more::Display;
+use derive_more::{Display, From, TryInto};
 use koura_proto::{message::v2::Elem, service::v2::FileInfo};
 
 use crate::common::entity::Scene;
 pub use crate::message::{
     at::{At, AtType},
+    custom::CustomElement,
     face::{QFace, Roshambo, SuperFace},
-    image::{Image, LocalImage},
+    image::{Image, ImageFormat, LocalImage},
     text::Text,
     voice::{LocalVoice, Voice},
 };
@@ -59,7 +61,7 @@ pub(crate) trait RichMediaExt: RichMedia {
     fn build_file_info(&self) -> anyhow::Result<FileInfo>;
 }
 
-#[derive(Debug, Clone, Display)]
+#[derive(Debug, Clone, Display, From, TryInto)]
 pub enum Element {
     At(At),
     Text(Text),
@@ -67,6 +69,7 @@ pub enum Element {
     SuperFace(SuperFace),
     Image(Image),
     Voice(Voice),
+    Custom(CustomElement),
 }
 
 impl MessageEncode for Element {
@@ -78,46 +81,10 @@ impl MessageEncode for Element {
             Self::SuperFace(face) => face.encode(scene),
             Self::Image(image) => image.encode(scene),
             Self::Voice(voice) => voice.encode(scene),
+            Self::Custom(custom) => custom.encode(scene),
         }
     }
 }
-
-macro_rules! impl_element_conversions {
-    ($($variant:ident),+ $(,)?) => {
-        impl_element_conversions!(@variants [] $($variant),+);
-    };
-    (@variants [$($previous:ident),*] $variant:ident $(, $remaining:ident)*) => {
-        impl_element_conversions!(@variant $variant => $($previous,)* $($remaining,)*);
-        impl_element_conversions!(@variants [$($previous,)* $variant] $($remaining),*);
-    };
-    (@variants [$($previous:ident),*]) => {};
-    (@variant $variant:ident => $($other:ident,)*) => {
-        impl From<$variant> for Element {
-            fn from(value: $variant) -> Self {
-                Self::$variant(value)
-            }
-        }
-
-        impl TryInto<$variant> for Element {
-            type Error = &'static str;
-
-            fn try_into(self) -> Result<$variant, Self::Error> {
-                match self {
-                    Self::$variant(value) => Ok(value),
-                    $(Self::$other(_) => Err(concat!(
-                        "Tried to convert variant ",
-                        stringify!($other),
-                        " to ",
-                        stringify!($variant),
-                    )),)*
-                }
-            }
-        }
-    };
-}
-
-// Preserve the conversions previously exposed by enum_dispatch.
-impl_element_conversions!(At, Text, QFace, SuperFace, Image, Voice);
 
 #[derive(Debug, Clone, Default)]
 pub struct MessageChain(Vec<Element>);
@@ -201,6 +168,11 @@ impl MessageChain {
 
     pub fn voice(mut self, voice: Voice) -> Self {
         self.push(Element::Voice(voice));
+        self
+    }
+
+    pub fn custom(mut self, custom: CustomElement) -> Self {
+        self.push(Element::Custom(custom));
         self
     }
 

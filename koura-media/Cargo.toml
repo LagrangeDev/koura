@@ -4,12 +4,13 @@ version = "0.1.0"
 edition.workspace = true
 
 [features]
-default = ["ffmpeg", "image", "silk", "tracing"]
+default = ["ffmpeg", "image", "silk", "tracing", "voice-inspect"]
 ffmpeg = ["dep:ffmpeg-next"]
 ffmpeg-static = ["ffmpeg", "ffmpeg-next/static"]
 image = ["dep:imagesize"]
 tracing = ["dep:tracing"]
-silk = ["dep:silk-codec"]
+voice-inspect = []
+silk = ["dep:silk-codec", "voice-inspect"]
 tokio = ["dep:tokio"]
 
 [dependencies]
