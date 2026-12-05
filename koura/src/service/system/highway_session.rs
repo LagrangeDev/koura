@@ -8,8 +8,8 @@ use prost::Message;
 use reqwest::Url;
 
 use crate::{
-    common::{AppInfo, Protocol, Session},
-    service::{EncryptType, Metadata, RequestType, ServiceContext, ServiceRequest},
+    common::Protocol,
+    service::{EncryptType, Metadata, PacketEnv, RequestType, ServiceContext, ServiceRequest},
 };
 
 #[command("HttpConn.0x6ff_501")]
@@ -28,14 +28,14 @@ impl ServiceRequest for HighwaySessionReq {
         support_protocols: Protocol::all(),
     };
 
-    fn encode(_req: Self, _app_info: &AppInfo, session: &Session) -> anyhow::Result<Bytes> {
+    fn encode(self, env: &PacketEnv<'_>) -> anyhow::Result<Bytes> {
         Ok(C501ReqBody {
             req_body: Some(SubCmd0x501ReqBody {
                 uin: Some(0),
                 idc_id: Some(0),
                 appid: Some(16),
                 login_sig_type: Some(0),
-                login_sig_ticket: Some(session.wlogin_sigs.load().a2.clone()),
+                login_sig_ticket: Some(env.auth.a2.clone()),
                 request_flag: Some(3),
                 service_types: [1, 5, 10, 21].to_vec(),
                 field9: Some(2),
@@ -49,11 +49,7 @@ impl ServiceRequest for HighwaySessionReq {
         .into())
     }
 
-    fn decode(
-        data: Bytes,
-        _app_info: &AppInfo,
-        session: &Session,
-    ) -> anyhow::Result<Self::Response> {
+    fn decode(data: Bytes, env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
         let resp = C501RspBody::decode(data)?;
         if let Some(body) = resp.rsp_body {
             let mut servers: AHashMap<u32, Vec<Url>> = AHashMap::with_capacity(body.addrs.len());
@@ -66,7 +62,7 @@ impl ServiceRequest for HighwaySessionReq {
                             "http://{}:{}/cgi-bin/httpconn?htcmd=0x6FF0087&uin={}",
                             ip,
                             addr.port.unwrap_or_default(),
-                            session.uin()
+                            env.auth.uin
                         )
                         .as_str(),
                     )?)
@@ -83,8 +79,6 @@ impl ServiceRequest for HighwaySessionReq {
     }
 }
 
-impl ServiceContext {
-    pub(crate) async fn get_highway_ticket(&self) -> anyhow::Result<HighwaySessionResp> {
-        self.send_request(HighwaySessionReq).await
-    }
+pub(crate) async fn get_highway_ticket(ctx: &ServiceContext) -> anyhow::Result<HighwaySessionResp> {
+    ctx.send_request(HighwaySessionReq).await
 }

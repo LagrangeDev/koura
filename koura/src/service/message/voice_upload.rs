@@ -7,10 +7,10 @@ use koura_proto::service::v2::{
 use prost::Message;
 
 use crate::{
-    common::{AppInfo, Bot, Protocol, Session, entity::Scene},
+    common::{Bot, Protocol, entity::Scene},
     message::{LocalVoice, RichMediaExt, Voice},
     service::{
-        OidbServiceRequest, ServiceContext,
+        OidbServiceRequest, PacketEnv, ServiceContext,
         packet::nt_v2_richmedia::{build_upload_request, gen_ext},
     },
 };
@@ -40,21 +40,17 @@ impl OidbServiceRequest for PrivateVoiceUploadReq {
     type Response = VoiceUploadResp;
     const SUPPORT_PROTOCOLS: Protocol = Protocol::all();
 
-    fn encode(req: Self, _app_info: &AppInfo, _session: &Session) -> anyhow::Result<Bytes> {
+    fn encode(self, _env: &PacketEnv<'_>) -> anyhow::Result<Bytes> {
         Ok(build_upload_request::<LocalVoice>(
-            Scene::Private(req.uin, req.uid),
-            req.file_info,
-            req.ext_biz_info,
+            Scene::Private(self.uin, self.uid),
+            self.file_info,
+            self.ext_biz_info,
         )?
         .encode_to_vec()
         .into())
     }
 
-    fn decode(
-        data: Bytes,
-        _app_info: &AppInfo,
-        _session: &Session,
-    ) -> anyhow::Result<Self::Response> {
+    fn decode(data: Bytes, _env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
         decode_voice_upload_resp(data)
     }
 }
@@ -63,21 +59,17 @@ impl OidbServiceRequest for GroupVoiceUploadReq {
     type Response = VoiceUploadResp;
     const SUPPORT_PROTOCOLS: Protocol = Protocol::all();
 
-    fn encode(req: Self, _app_info: &AppInfo, _session: &Session) -> anyhow::Result<Bytes> {
+    fn encode(self, _env: &PacketEnv<'_>) -> anyhow::Result<Bytes> {
         Ok(build_upload_request::<LocalVoice>(
-            Scene::Group(req.group),
-            req.file_info,
-            req.ext_biz_info,
+            Scene::Group(self.group),
+            self.file_info,
+            self.ext_biz_info,
         )?
         .encode_to_vec()
         .into())
     }
 
-    fn decode(
-        data: Bytes,
-        _app_info: &AppInfo,
-        _session: &Session,
-    ) -> anyhow::Result<Self::Response> {
+    fn decode(data: Bytes, _env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
         decode_voice_upload_resp(data)
     }
 }
@@ -93,65 +85,62 @@ fn decode_voice_upload_resp(data: Bytes) -> anyhow::Result<VoiceUploadResp> {
     })
 }
 
-impl ServiceContext {
-    pub(crate) async fn upload_private_voice(
-        &self,
-        uin: i64,
-        uid: String,
-        voice: &LocalVoice,
-    ) -> anyhow::Result<VoiceUploadResp> {
-        let ext = ExtBizInfo {
-            pic: Some(PicExtBizInfo {
-                text_summary: voice.summary.clone(),
-                ..Default::default()
-            }),
-            ptt: Some(PttExtBizInfo {
-                bytes_reserve: Some(Bytes::from_static(&[0x08, 0x00, 0x38, 0x00])),
-                bytes_pb_reserve: None,
-                bytes_general_flags: Some(Bytes::from_static(&[
-                    0x9a, 0x01, 0x0b, 0xaa, 0x03, 0x08, 0x08, 0x04, 0x12, 0x04, 0x00, 0x00, 0x00,
-                    0x00,
-                ])),
-                ..Default::default()
-            }),
+pub(super) async fn upload_private_voice(
+    ctx: &ServiceContext,
+    uin: i64,
+    uid: String,
+    voice: &LocalVoice,
+) -> anyhow::Result<VoiceUploadResp> {
+    let ext = ExtBizInfo {
+        pic: Some(PicExtBizInfo {
+            text_summary: voice.summary.clone(),
             ..Default::default()
-        };
-        self.send_request(PrivateVoiceUploadReq {
-            uin,
-            uid,
-            file_info: voice.build_file_info()?,
-            ext_biz_info: ext,
-        })
-        .await
-    }
+        }),
+        ptt: Some(PttExtBizInfo {
+            bytes_reserve: Some(Bytes::from_static(&[0x08, 0x00, 0x38, 0x00])),
+            bytes_pb_reserve: None,
+            bytes_general_flags: Some(Bytes::from_static(&[
+                0x9a, 0x01, 0x0b, 0xaa, 0x03, 0x08, 0x08, 0x04, 0x12, 0x04, 0x00, 0x00, 0x00, 0x00,
+            ])),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    ctx.send_request(PrivateVoiceUploadReq {
+        uin,
+        uid,
+        file_info: voice.build_file_info()?,
+        ext_biz_info: ext,
+    })
+    .await
+}
 
-    pub(crate) async fn upload_group_voice(
-        &self,
-        group: i64,
-        voice: &LocalVoice,
-    ) -> anyhow::Result<VoiceUploadResp> {
-        let ext = ExtBizInfo {
-            pic: Some(PicExtBizInfo {
-                text_summary: voice.summary.clone(),
-                ..Default::default()
-            }),
-            ptt: Some(PttExtBizInfo {
-                bytes_reserve: None,
-                bytes_pb_reserve: Some(Bytes::from_static(&[0x08, 0x00, 0x38, 0x00])),
-                bytes_general_flags: Some(Bytes::from_static(&[
-                    0x9a, 0x01, 0x07, 0xaa, 0x03, 0x04, 0x08, 0x08, 0x12, 0x00,
-                ])),
-                ..Default::default()
-            }),
+pub(super) async fn upload_group_voice(
+    ctx: &ServiceContext,
+    group: i64,
+    voice: &LocalVoice,
+) -> anyhow::Result<VoiceUploadResp> {
+    let ext = ExtBizInfo {
+        pic: Some(PicExtBizInfo {
+            text_summary: voice.summary.clone(),
             ..Default::default()
-        };
-        self.send_request(GroupVoiceUploadReq {
-            group,
-            file_info: voice.build_file_info()?,
-            ext_biz_info: ext,
-        })
-        .await
-    }
+        }),
+        ptt: Some(PttExtBizInfo {
+            bytes_reserve: None,
+            bytes_pb_reserve: Some(Bytes::from_static(&[0x08, 0x00, 0x38, 0x00])),
+            bytes_general_flags: Some(Bytes::from_static(&[
+                0x9a, 0x01, 0x07, 0xaa, 0x03, 0x04, 0x08, 0x08, 0x12, 0x00,
+            ])),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    ctx.send_request(GroupVoiceUploadReq {
+        group,
+        file_info: voice.build_file_info()?,
+        ext_biz_info: ext,
+    })
+    .await
 }
 
 impl Bot {
@@ -161,14 +150,13 @@ impl Bot {
         uin: i64,
         mut voice: LocalVoice,
     ) -> anyhow::Result<Voice> {
-        let upload_resp = self
-            .service
-            .upload_private_voice(
-                uin,
-                self.friends().get_uid_required(uin)?.to_string(),
-                &voice,
-            )
-            .await?;
+        let upload_resp = upload_private_voice(
+            &self.service,
+            uin,
+            self.friends().get_uid_required(uin)?.to_string(),
+            &voice,
+        )
+        .await?;
         let mut stream = voice
             .stream
             .take()
@@ -195,7 +183,7 @@ impl Bot {
         group: i64,
         mut voice: LocalVoice,
     ) -> anyhow::Result<Voice> {
-        let upload_resp = self.service.upload_group_voice(group, &voice).await?;
+        let upload_resp = upload_group_voice(&self.service, group, &voice).await?;
         let mut stream = voice
             .stream
             .take()

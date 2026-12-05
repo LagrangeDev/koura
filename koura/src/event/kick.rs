@@ -3,9 +3,8 @@ use koura_proto::service::v2::KickNtReq;
 use prost::Message;
 
 use crate::{
-    common::{AppInfo, Session},
     event::{Event, EventContext, PushHandler},
-    service::packet::sso_packet::SsoPacket,
+    service::{PacketEnv, packet::sso_packet::SsoPacket},
 };
 
 #[derive(Debug, Clone)]
@@ -25,8 +24,7 @@ impl PushHandler for KickNT {
     fn handle(
         packet: &SsoPacket,
         ctx: &EventContext,
-        _app_info: &AppInfo,
-        _session: &Session,
+        _env: &PacketEnv<'_>,
     ) -> anyhow::Result<()> {
         let e = KickNtReq::decode(packet.data.as_ref())?;
         let title = e.tips_title.unwrap_or_default();

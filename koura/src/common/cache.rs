@@ -11,7 +11,7 @@ use tokio::sync::Mutex;
 
 use crate::{
     common::entity::{Friend, FriendCategory, Group, GroupMember, Stranger},
-    service::ServiceContext,
+    service::{ServiceContext, SystemServiceExt},
     utils::InternedStr,
 };
 

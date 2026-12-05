@@ -8,9 +8,9 @@ use anyhow::Context as _;
 use tracing::trace;
 
 use crate::{
-    common::{AppInfo, Bot, Session},
+    common::Bot,
     event::{Event, EventEntry, EventHandlerFn, dispatcher::Dispatcher},
-    service::packet::sso_packet::SsoPacket,
+    service::{PacketEnv, packet::sso_packet::SsoPacket},
 };
 
 pub struct EventContext {
@@ -59,18 +59,13 @@ impl EventContext {
         self.dispatcher.emit(bot, event);
     }
 
-    pub(crate) fn decode(
-        &self,
-        packet: SsoPacket,
-        app_info: &AppInfo,
-        session: &Session,
-    ) -> anyhow::Result<()> {
+    pub(crate) fn decode(&self, packet: SsoPacket, env: &PacketEnv<'_>) -> anyhow::Result<()> {
         match self.events.get(packet.command.as_str()) {
             None => {
                 trace!("no event found for {}", packet.command);
                 Ok(())
             }
-            Some(decode_fn) => decode_fn(&packet, self, app_info, session)
+            Some(decode_fn) => decode_fn(&packet, self, env)
                 .with_context(|| format!("push event decode error, cmd: {}", packet.command)),
         }
     }

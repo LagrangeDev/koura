@@ -6,12 +6,11 @@ use strum::FromRepr;
 use tracing::trace;
 
 use crate::{
-    common::{AppInfo, Session},
     event::{
         EventContext, PushHandler,
         message::{handle_group_message, handle_private_message},
     },
-    service::packet::sso_packet::SsoPacket,
+    service::{PacketEnv, packet::sso_packet::SsoPacket},
 };
 
 #[derive(Debug, Clone)]
@@ -24,8 +23,7 @@ impl PushHandler for PushMessage {
     fn handle(
         packet: &SsoPacket,
         ctx: &EventContext,
-        _app_info: &AppInfo,
-        _session: &Session,
+        _env: &PacketEnv<'_>,
     ) -> anyhow::Result<()> {
         trace!("push message, data: {}", hex::encode(&packet.data));
         let message =

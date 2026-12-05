@@ -9,10 +9,10 @@ use koura_proto::{
 use prost::Message;
 
 use crate::{
-    common::{AppInfo, Bot, Protocol, Session, entity::Scene},
+    common::{Bot, Protocol, entity::Scene},
     message::{Image, LocalImage, RichMediaExt},
     service::{
-        OidbServiceRequest, ServiceContext,
+        OidbServiceRequest, PacketEnv, ServiceContext,
         packet::nt_v2_richmedia::{build_upload_request, gen_ext},
     },
 };
@@ -42,21 +42,17 @@ impl OidbServiceRequest for PrivateImageUploadReq {
     type Response = ImageUploadResp;
     const SUPPORT_PROTOCOLS: Protocol = Protocol::all();
 
-    fn encode(req: Self, _app_info: &AppInfo, _session: &Session) -> anyhow::Result<Bytes> {
+    fn encode(self, _env: &PacketEnv<'_>) -> anyhow::Result<Bytes> {
         Ok(build_upload_request::<LocalImage>(
-            Scene::Private(req.uin, req.uid),
-            req.file_info,
-            req.ext_biz_info,
+            Scene::Private(self.uin, self.uid),
+            self.file_info,
+            self.ext_biz_info,
         )?
         .encode_to_vec()
         .into())
     }
 
-    fn decode(
-        data: Bytes,
-        _app_info: &AppInfo,
-        _session: &Session,
-    ) -> anyhow::Result<Self::Response> {
+    fn decode(data: Bytes, _env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
         decode_image_upload_resp(data)
     }
 }
@@ -65,21 +61,17 @@ impl OidbServiceRequest for GroupImageUploadReq {
     type Response = ImageUploadResp;
     const SUPPORT_PROTOCOLS: Protocol = Protocol::all();
 
-    fn encode(req: Self, _app_info: &AppInfo, _session: &Session) -> anyhow::Result<Bytes> {
+    fn encode(self, _env: &PacketEnv<'_>) -> anyhow::Result<Bytes> {
         Ok(build_upload_request::<LocalImage>(
-            Scene::Group(req.group),
-            req.file_info,
-            req.ext_biz_info,
+            Scene::Group(self.group),
+            self.file_info,
+            self.ext_biz_info,
         )?
         .encode_to_vec()
         .into())
     }
 
-    fn decode(
-        data: Bytes,
-        _app_info: &AppInfo,
-        _session: &Session,
-    ) -> anyhow::Result<Self::Response> {
+    fn decode(data: Bytes, _env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
         decode_image_upload_resp(data)
     }
 }
@@ -95,72 +87,70 @@ fn decode_image_upload_resp(data: Bytes) -> anyhow::Result<ImageUploadResp> {
     })
 }
 
-impl ServiceContext {
-    pub(crate) async fn upload_private_image(
-        &self,
-        uin: i64,
-        uid: String,
-        image: &LocalImage,
-    ) -> anyhow::Result<ImageUploadResp> {
-        let reserve = CustomFacePbReserve1 {
-            sub_type: Some(image.sub_type as i32),
-            summary: image.summary.clone(),
+pub(super) async fn upload_private_image(
+    ctx: &ServiceContext,
+    uin: i64,
+    uid: String,
+    image: &LocalImage,
+) -> anyhow::Result<ImageUploadResp> {
+    let reserve = CustomFacePbReserve1 {
+        sub_type: Some(image.sub_type as i32),
+        summary: image.summary.clone(),
+        ..Default::default()
+    };
+    let ext = ExtBizInfo {
+        pic: Some(PicExtBizInfo {
+            text_summary: image.summary.clone(),
+            bytes_pb_reserve_c2c: Bytes::from_static(&[
+                0x08, 0x00, 0x18, 0x00, 0x20, 0x00, 0x42, 0x00, 0x50, 0x00, 0x62, 0x00, 0x92,
+                0x01, 0x00, 0x9A, 0x01, 0x00, 0xA2, 0x01, 0x0C, 0x08, 0x00, 0x12, 0x00, 0x18,
+                0x00, 0x20, 0x00, 0x28, 0x00, 0x3A, 0x00,
+            ])
+            .into(),
+            bytes_pb_reserve_troop: Some(reserve.encode_to_vec().into()),
             ..Default::default()
-        };
-        let ext = ExtBizInfo {
-            pic: Some(PicExtBizInfo {
-                text_summary: image.summary.clone(),
-                bytes_pb_reserve_c2c: Bytes::from_static(&[
-                    0x08, 0x00, 0x18, 0x00, 0x20, 0x00, 0x42, 0x00, 0x50, 0x00, 0x62, 0x00, 0x92,
-                    0x01, 0x00, 0x9A, 0x01, 0x00, 0xA2, 0x01, 0x0C, 0x08, 0x00, 0x12, 0x00, 0x18,
-                    0x00, 0x20, 0x00, 0x28, 0x00, 0x3A, 0x00,
-                ])
-                .into(),
-                bytes_pb_reserve_troop: Some(reserve.encode_to_vec().into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        self.send_request(PrivateImageUploadReq {
-            uin,
-            uid,
-            file_info: image.build_file_info()?,
-            ext_biz_info: ext,
-        })
-        .await
-    }
+        }),
+        ..Default::default()
+    };
+    ctx.send_request(PrivateImageUploadReq {
+        uin,
+        uid,
+        file_info: image.build_file_info()?,
+        ext_biz_info: ext,
+    })
+    .await
+}
 
-    pub(crate) async fn upload_group_image(
-        &self,
-        group: i64,
-        image: &LocalImage,
-    ) -> anyhow::Result<ImageUploadResp> {
-        let reserve = CustomFacePbReserve1 {
-            sub_type: Some(image.sub_type as i32),
-            summary: image.summary.clone(),
+pub(super) async fn upload_group_image(
+    ctx: &ServiceContext,
+    group: i64,
+    image: &LocalImage,
+) -> anyhow::Result<ImageUploadResp> {
+    let reserve = CustomFacePbReserve1 {
+        sub_type: Some(image.sub_type as i32),
+        summary: image.summary.clone(),
+        ..Default::default()
+    };
+    let ext = ExtBizInfo {
+        pic: Some(PicExtBizInfo {
+            text_summary: image.summary.clone(),
+            bytes_pb_reserve_c2c: Bytes::from_static(&[
+                0x08, 0x00, 0x18, 0x00, 0x20, 0x00, 0x4A, 0x00, 0x50, 0x00, 0x62, 0x00, 0x92,
+                0x01, 0x00, 0x9A, 0x01, 0x00, 0xAA, 0x01, 0x0C, 0x08, 0x00, 0x12, 0x00, 0x18,
+                0x00, 0x20, 0x00, 0x28, 0x00, 0x3A, 0x00,
+            ])
+            .into(),
+            bytes_pb_reserve_troop: Some(reserve.encode_to_vec().into()),
             ..Default::default()
-        };
-        let ext = ExtBizInfo {
-            pic: Some(PicExtBizInfo {
-                text_summary: image.summary.clone(),
-                bytes_pb_reserve_c2c: Bytes::from_static(&[
-                    0x08, 0x00, 0x18, 0x00, 0x20, 0x00, 0x4A, 0x00, 0x50, 0x00, 0x62, 0x00, 0x92,
-                    0x01, 0x00, 0x9A, 0x01, 0x00, 0xAA, 0x01, 0x0C, 0x08, 0x00, 0x12, 0x00, 0x18,
-                    0x00, 0x20, 0x00, 0x28, 0x00, 0x3A, 0x00,
-                ])
-                .into(),
-                bytes_pb_reserve_troop: Some(reserve.encode_to_vec().into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        self.send_request(GroupImageUploadReq {
-            group,
-            file_info: image.build_file_info()?,
-            ext_biz_info: ext,
-        })
-        .await
-    }
+        }),
+        ..Default::default()
+    };
+    ctx.send_request(GroupImageUploadReq {
+        group,
+        file_info: image.build_file_info()?,
+        ext_biz_info: ext,
+    })
+    .await
 }
 
 impl Bot {
@@ -169,14 +159,13 @@ impl Bot {
         uin: i64,
         mut image: LocalImage,
     ) -> anyhow::Result<Image> {
-        let upload_resp = self
-            .service
-            .upload_private_image(
-                uin,
-                self.friends().get_uid_required(uin)?.to_string(),
-                &image,
-            )
-            .await?;
+        let upload_resp = upload_private_image(
+            &self.service,
+            uin,
+            self.friends().get_uid_required(uin)?.to_string(),
+            &image,
+        )
+        .await?;
         let mut stream = image
             .stream
             .take()
@@ -202,7 +191,7 @@ impl Bot {
         group: i64,
         mut image: LocalImage,
     ) -> anyhow::Result<Image> {
-        let upload_resp = self.service.upload_group_image(group, &image).await?;
+        let upload_resp = upload_group_image(&self.service, group, &image).await?;
         let mut stream = image
             .stream
             .take()

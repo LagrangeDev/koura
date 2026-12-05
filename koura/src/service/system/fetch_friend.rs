@@ -9,10 +9,10 @@ use prost::Message;
 
 use crate::{
     common::{
-        AppInfo, Bot, Protocol, Session,
+        Bot, Protocol,
         entity::{Friend, FriendCategory, Gender},
     },
-    service::{OidbServiceRequest, ServiceContext},
+    service::{OidbServiceRequest, PacketEnv, ServiceContext, system::SystemServiceExt},
     utils::InternedStr,
 };
 
@@ -31,11 +31,11 @@ impl OidbServiceRequest for FetchFriendReq {
     type Response = FetchFriendResp;
     const SUPPORT_PROTOCOLS: Protocol = Protocol::all();
 
-    fn encode(req: Self, _app_info: &AppInfo, _session: &Session) -> anyhow::Result<Bytes> {
+    fn encode(self, _env: &PacketEnv<'_>) -> anyhow::Result<Bytes> {
         let req = IncPullRequest {
             req_count: Some(300),
             local_seq: Some(13),
-            cookie: Some(req.cookie),
+            cookie: Some(self.cookie),
             flag: Some(1),
             proxy_seq: Some(i32::MAX as u32),
             request_biz: vec![
@@ -64,11 +64,7 @@ impl OidbServiceRequest for FetchFriendReq {
         Ok(req.encode_to_vec().into())
     }
 
-    fn decode(
-        data: Bytes,
-        _app_info: &AppInfo,
-        _session: &Session,
-    ) -> anyhow::Result<Self::Response> {
+    fn decode(data: Bytes, _env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
         let resp = IncPullResponse::decode(data.as_ref())?;
 
         let categories: Vec<FriendCategory> = resp
@@ -116,26 +112,26 @@ impl OidbServiceRequest for FetchFriendReq {
     }
 }
 
-impl ServiceContext {
-    pub async fn fetch_friends(&self) -> anyhow::Result<(Vec<Friend>, Vec<FriendCategory>)> {
-        let mut friends = Vec::new();
-        let mut categories = Vec::new();
-        let mut cookie: Bytes = Bytes::default();
-        loop {
-            let resp = self
-                .send_request(FetchFriendReq {
-                    cookie: cookie.clone(),
-                })
-                .await?;
-            cookie = resp.cookie;
-            friends.extend(resp.friends);
-            categories.extend(resp.categories);
-            if cookie.is_empty() {
-                break;
-            }
+pub(super) async fn fetch_friends(
+    ctx: &ServiceContext,
+) -> anyhow::Result<(Vec<Friend>, Vec<FriendCategory>)> {
+    let mut friends = Vec::new();
+    let mut categories = Vec::new();
+    let mut cookie: Bytes = Bytes::default();
+    loop {
+        let resp = ctx
+            .send_request(FetchFriendReq {
+                cookie: cookie.clone(),
+            })
+            .await?;
+        cookie = resp.cookie;
+        friends.extend(resp.friends);
+        categories.extend(resp.categories);
+        if cookie.is_empty() {
+            break;
         }
-        Ok((friends, categories))
     }
+    Ok((friends, categories))
 }
 
 impl Bot {

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use ahash::AHashMap;
 use bytes::Bytes;
 use koura_macros::command;
@@ -6,10 +8,11 @@ use prost::Message;
 use strum::FromRepr;
 
 use crate::{
-    common::{AppInfo, Bot, Protocol, Session},
+    common::{Bot, Protocol, Session},
     event::SessionUpdated,
     service::{
-        EncryptType, Metadata, RequestType, ServiceContext, ServiceRequest,
+        EncryptType, Metadata, PacketEnv, RequestType, ServiceContext, ServiceRequest,
+        login::require_session,
         packet::{tlv::decode_tlv, wt_login},
     },
     utils::{
@@ -40,14 +43,20 @@ pub enum LoginState {
 }
 
 #[allow(dead_code)]
-#[command("wtlogin.login")]
 #[derive(Debug, Clone)]
-pub(crate) enum LoginReq {
+pub(crate) enum LoginReqKind {
     Qrcode,
     Tgtgt { password: String },
     Captcha { ticket: String },
     FetchSmsCode,
     SubmitSmsCode { code: String },
+}
+
+#[command("wtlogin.login")]
+#[derive(Debug, Clone)]
+pub(crate) struct LoginReq {
+    pub(crate) kind: LoginReqKind,
+    pub(crate) session: Arc<Session>,
 }
 
 #[allow(dead_code)]
@@ -59,86 +68,107 @@ pub(crate) struct LoginResp {
 }
 
 impl ServiceRequest for LoginReq {
-    type Response = LoginResp;
+    type Response = Bytes;
     const METADATA: Metadata = Metadata {
         encrypt_type: EncryptType::Empty,
         request_type: RequestType::D2Auth,
         support_protocols: Protocol::all(),
     };
 
-    fn encode(req: Self, app_info: &AppInfo, session: &Session) -> anyhow::Result<Bytes> {
-        let data = match (req, app_info.protocol) {
-            (LoginReq::Qrcode, protocol) if Protocol::PC.contains(protocol) => {
-                wt_login::build_oicq_09(app_info, session)
+    fn encode(self, env: &PacketEnv<'_>) -> anyhow::Result<Bytes> {
+        let data = match (self.kind, env.app_info.protocol) {
+            (LoginReqKind::Qrcode, protocol) if Protocol::PC.contains(protocol) => {
+                wt_login::build_oicq_09(env.app_info, &self.session)
             }
-            (LoginReq::Tgtgt { password }, protocol) if Protocol::ANDROID.contains(protocol) => {
-                wt_login::build_oicq_09_android(password.as_str(), &[], &[], app_info, session)
+            (LoginReqKind::Tgtgt { password }, protocol)
+                if Protocol::ANDROID.contains(protocol) =>
+            {
+                wt_login::build_oicq_09_android(
+                    password.as_str(),
+                    &[],
+                    &[],
+                    env.app_info,
+                    &self.session,
+                )
             }
-            (LoginReq::Captcha { ticket }, protocol) if Protocol::ANDROID.contains(protocol) => {
-                wt_login::build_oicq_02_android(ticket.as_str(), &[], &[], app_info, session)
+            (LoginReqKind::Captcha { ticket }, protocol)
+                if Protocol::ANDROID.contains(protocol) =>
+            {
+                wt_login::build_oicq_02_android(
+                    ticket.as_str(),
+                    &[],
+                    &[],
+                    env.app_info,
+                    &self.session,
+                )
             }
             _ => unimplemented!(),
         };
         Ok(data)
     }
 
-    fn decode(
-        data: Bytes,
-        _app_info: &AppInfo,
-        session: &Session,
-    ) -> anyhow::Result<Self::Response> {
-        let (cmd, data) = wt_login::parse(data, session)?;
-        if cmd != 0x810 {
-            anyhow::bail!("unexpected command in login response")
-        }
-
-        let mut reader = Reader::new(data);
-        let _ = reader.read_u16()?; // internal cmd
-        let state = reader.read_u8()?;
-        let mut tlvs = decode_tlv(&mut reader)?;
-
-        match state {
-            0 => {
-                if let Some(tgtgt) = tlvs.get(&0x119).cloned() {
-                    let decrypted = tea::decrypt(tgtgt, &session.wlogin_sigs.load().tgtgt_key);
-                    let mut tlv_reader = Reader::new(decrypted);
-                    let tlv119s = decode_tlv(&mut tlv_reader)?;
-                    for (k, v) in tlv119s {
-                        tlvs.insert(k, v);
-                    }
-                };
-            }
-            _ => {
-                if let Some(error_tlv) = tlvs.get(&0x146).cloned() {
-                    let mut err_reader = Reader::new(error_tlv);
-                    let _ = err_reader.read_u32()?;
-                    let title = err_reader.read_string_with_prefix(Prefix::U16, false)?;
-                    let message = err_reader.read_string_with_prefix(Prefix::U16, false)?;
-                    anyhow::bail!("login failed: [0x{:02x}]{}:{}", state, title, message);
-                } else {
-                    anyhow::bail!("login failed: unknown error")
-                };
-            }
-        };
-
-        Ok(LoginResp {
-            ret_code: state,
-            state: LoginState::from_repr(state)
-                .ok_or_else(|| anyhow::anyhow!("unexpected state in login response"))?,
-            tlvs,
-        })
+    fn decode(data: Bytes, _env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
+        Ok(data)
     }
 }
 
-impl ServiceContext {
-    pub(crate) async fn qrcode_login(&self) -> anyhow::Result<LoginResp> {
-        self.send_request(LoginReq::Qrcode).await
+fn parse_login_resp(data: Bytes, session: &Session) -> anyhow::Result<LoginResp> {
+    let (cmd, data) = wt_login::parse(data, session)?;
+    if cmd != 0x810 {
+        anyhow::bail!("unexpected command in login response")
     }
+
+    let mut reader = Reader::new(data);
+    let _ = reader.read_u16()?; // internal cmd
+    let state = reader.read_u8()?;
+    let mut tlvs = decode_tlv(&mut reader)?;
+
+    match state {
+        0 => {
+            if let Some(tgtgt) = tlvs.get(&0x119).cloned() {
+                let decrypted = tea::decrypt(tgtgt, &session.wlogin_sigs.load().tgtgt_key);
+                let mut tlv_reader = Reader::new(decrypted);
+                let tlv119s = decode_tlv(&mut tlv_reader)?;
+                for (k, v) in tlv119s {
+                    tlvs.insert(k, v);
+                }
+            };
+        }
+        _ => {
+            if let Some(error_tlv) = tlvs.get(&0x146).cloned() {
+                let mut err_reader = Reader::new(error_tlv);
+                let _ = err_reader.read_u32()?;
+                let title = err_reader.read_string_with_prefix(Prefix::U16, false)?;
+                let message = err_reader.read_string_with_prefix(Prefix::U16, false)?;
+                anyhow::bail!("login failed: [0x{:02x}]{}:{}", state, title, message);
+            } else {
+                anyhow::bail!("login failed: unknown error")
+            };
+        }
+    };
+
+    Ok(LoginResp {
+        ret_code: state,
+        state: LoginState::from_repr(state)
+            .ok_or_else(|| anyhow::anyhow!("unexpected state in login response"))?,
+        tlvs,
+    })
+}
+
+pub(super) async fn qrcode_login(ctx: &ServiceContext) -> anyhow::Result<LoginResp> {
+    let session = require_session(ctx)?.clone();
+    let raw = ctx
+        .send_request(LoginReq {
+            kind: LoginReqKind::Qrcode,
+            session: session.clone(),
+        })
+        .await?;
+    parse_login_resp(raw, &session)
 }
 
 impl Bot {
     pub async fn qrcode_login(&self) -> anyhow::Result<()> {
-        let mut resp = self.service.qrcode_login().await?;
+        let mut resp = qrcode_login(&self.service).await?;
 
         let bot_info_data = resp.tlvs.remove(&0x11A);
         let login_resp_data = resp.tlvs.remove(&0x543);

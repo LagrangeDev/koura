@@ -24,8 +24,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt};
 use tracing::debug;
 
 use crate::{
-    common::{AppInfo, Session},
-    service::ServiceContext,
+    service::{ServiceContext, system::highway_session::get_highway_ticket},
     utils::binary::Reader,
 };
 
@@ -46,20 +45,13 @@ pub(crate) struct HighWayContext {
     http_client: Client,
     service: Arc<ServiceContext>,
 
-    session: Arc<Session>,
-    app_info: Arc<AppInfo>,
-
     sequence: AtomicU32,
     ticket: ArcSwap<Option<(Bytes, Timestamp)>>,
     url: ArcSwap<Vec<Url>>,
 }
 
 impl HighWayContext {
-    pub(crate) fn new(
-        service: Arc<ServiceContext>,
-        app_info: Arc<AppInfo>,
-        session: Arc<Session>,
-    ) -> Self {
+    pub(crate) fn new(service: Arc<ServiceContext>) -> Self {
         let headers = HeaderMap::from_iter([
             (ACCEPT_ENCODING, HeaderValue::from_static("identity")),
             (
@@ -75,8 +67,6 @@ impl HighWayContext {
         Self {
             http_client,
             service,
-            app_info,
-            session,
             sequence: AtomicU32::new(1),
             ticket: ArcSwap::default(),
             url: ArcSwap::default(),
@@ -88,7 +78,7 @@ impl HighWayContext {
     }
 
     pub(crate) async fn refresh_ticket(&self) -> anyhow::Result<()> {
-        let mut resp = self.service.get_highway_ticket().await?;
+        let mut resp = get_highway_ticket(&self.service).await?;
         let ticket = (resp.sig_session, Timestamp::now());
         let url = resp
             .servers
@@ -253,13 +243,15 @@ impl HighWayContext {
         block: &Block,
         ext_info: Option<Bytes>,
     ) -> anyhow::Result<Bytes> {
+        let auth = self.service.sso_auth();
+        let app_id = self.service.app_info().app_id as u32;
         let head = DataHighwayHead {
             version: Some(1),
-            uin: Some(self.session.uin().to_string()),
+            uin: Some(auth.uin.to_string()),
             command: Some("PicUp.DataUp".to_string()),
             seq: Some(sequence),
             retry_times: Some(0),
-            app_id: Some(self.app_info.app_id as u32),
+            app_id: Some(app_id),
             data_flag: Some(16),
             command_id: Some(command_id),
             ..Default::default()
@@ -285,8 +277,8 @@ impl HighWayContext {
         };
         let login_head = LoginSigHead {
             uint32_login_sig_type: Some(8),
-            bytes_login_sig: Some(self.session.wlogin_sigs.load().a2.clone()),
-            app_id: Some(self.app_info.app_id as u32),
+            bytes_login_sig: Some(auth.a2.clone()),
+            app_id: Some(app_id),
         };
         let highway_head = ReqDataHighwayHead {
             msg_base_head: Some(head),

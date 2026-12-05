@@ -8,8 +8,7 @@ pub use message::{GroupMessageEvent, PrivateMessageEvent};
 pub use status::{BotOffline, BotOnline, OfflineReason};
 
 use crate::{
-    common::{AppInfo, Session},
-    service::packet::sso_packet::SsoPacket,
+    service::{PacketEnv, packet::sso_packet::SsoPacket},
     utils::marker::CommandMarker,
 };
 
@@ -27,7 +26,7 @@ pub trait Event: Clone + Send + Sync + 'static {
 }
 
 pub(crate) type EventHandlerFn =
-    fn(&SsoPacket, &EventContext, &AppInfo, &Session) -> anyhow::Result<()>;
+    fn(&SsoPacket, &EventContext, &PacketEnv<'_>) -> anyhow::Result<()>;
 
 pub(crate) struct EventEntry {
     pub(crate) creator: fn() -> (&'static str, EventHandlerFn),
@@ -39,7 +38,6 @@ pub(crate) trait PushHandler: Debug + Clone + Send + Sync + CommandMarker {
     fn handle(
         packet: &SsoPacket,
         ctx: &EventContext,
-        app_info: &AppInfo,
-        session: &Session,
+        env: &PacketEnv<'_>,
     ) -> anyhow::Result<()>;
 }

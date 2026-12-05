@@ -4,8 +4,8 @@ use koura_proto::service::v2::SetGroupReactionRequest;
 use prost::Message;
 
 use crate::{
-    common::{AppInfo, Bot, Protocol, Session},
-    service::{OidbServiceRequest, ServiceContext},
+    common::{Bot, Protocol},
+    service::{OidbServiceRequest, PacketEnv, ServiceContext, system::SystemServiceExt},
 };
 
 #[oidb_command(0x9082, 1)]
@@ -71,15 +71,11 @@ impl OidbServiceRequest for GroupAddReactionReq {
     type Response = GroupReactionResp;
     const SUPPORT_PROTOCOLS: Protocol = Protocol::all();
 
-    fn encode(req: Self, _app_info: &AppInfo, _session: &Session) -> anyhow::Result<Bytes> {
-        Ok(req.0.build().encode_to_vec().into())
+    fn encode(self, _env: &PacketEnv<'_>) -> anyhow::Result<Bytes> {
+        Ok(self.0.build().encode_to_vec().into())
     }
 
-    fn decode(
-        _data: Bytes,
-        _app_info: &AppInfo,
-        _session: &Session,
-    ) -> anyhow::Result<Self::Response> {
+    fn decode(_data: Bytes, _env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
         Ok(GroupReactionResp)
     }
 }
@@ -88,51 +84,45 @@ impl OidbServiceRequest for GroupRemoveReactionReq {
     type Response = GroupReactionResp;
     const SUPPORT_PROTOCOLS: Protocol = Protocol::all();
 
-    fn encode(req: Self, _app_info: &AppInfo, _session: &Session) -> anyhow::Result<Bytes> {
-        Ok(req.0.build().encode_to_vec().into())
+    fn encode(self, _env: &PacketEnv<'_>) -> anyhow::Result<Bytes> {
+        Ok(self.0.build().encode_to_vec().into())
     }
 
-    fn decode(
-        _data: Bytes,
-        _app_info: &AppInfo,
-        _session: &Session,
-    ) -> anyhow::Result<Self::Response> {
+    fn decode(_data: Bytes, _env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
         Ok(GroupReactionResp)
     }
 }
 
-impl ServiceContext {
-    pub async fn add_group_reaction(
-        &self,
-        group: i64,
-        seq: u64,
-        reaction: Reaction,
-    ) -> anyhow::Result<()> {
-        let _resp = self
-            .send_request(GroupAddReactionReq(GroupReactionReq {
-                group_uin: group,
-                sequence: seq,
-                reaction,
-            }))
-            .await?;
-        Ok(())
-    }
+pub(super) async fn add_group_reaction(
+    ctx: &ServiceContext,
+    group: i64,
+    seq: u64,
+    reaction: Reaction,
+) -> anyhow::Result<()> {
+    let _resp = ctx
+        .send_request(GroupAddReactionReq(GroupReactionReq {
+            group_uin: group,
+            sequence: seq,
+            reaction,
+        }))
+        .await?;
+    Ok(())
+}
 
-    pub async fn remove_group_reaction(
-        &self,
-        group: i64,
-        seq: u64,
-        reaction: Reaction,
-    ) -> anyhow::Result<()> {
-        let _resp = self
-            .send_request(GroupRemoveReactionReq(GroupReactionReq {
-                group_uin: group,
-                sequence: seq,
-                reaction,
-            }))
-            .await?;
-        Ok(())
-    }
+pub(super) async fn remove_group_reaction(
+    ctx: &ServiceContext,
+    group: i64,
+    seq: u64,
+    reaction: Reaction,
+) -> anyhow::Result<()> {
+    let _resp = ctx
+        .send_request(GroupRemoveReactionReq(GroupReactionReq {
+            group_uin: group,
+            sequence: seq,
+            reaction,
+        }))
+        .await?;
+    Ok(())
 }
 
 impl Bot {

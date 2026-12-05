@@ -9,9 +9,12 @@ use koura_proto::system::v2::{
 use prost::Message;
 
 use crate::{
-    common::{AppInfo, Bot, Protocol, Session},
+    common::{Bot, Protocol},
     event::BotOnline,
-    service::{EncryptType, Metadata, RequestType, ServiceContext, ServiceRequest},
+    service::{
+        EncryptType, Metadata, PacketEnv, RequestType, ServiceContext, ServiceRequest,
+        login::require_session,
+    },
 };
 
 pub(crate) enum RegisterError {
@@ -20,7 +23,9 @@ pub(crate) enum RegisterError {
 }
 
 #[command("trpc.msg.register_proxy.RegisterProxy.SsoInfoSync")]
-pub(crate) struct InfoSyncReq;
+pub(crate) struct InfoSyncReq {
+    pub(crate) device_name: String,
+}
 
 pub(crate) struct InfoSyncResponse {
     pub(crate) message: String,
@@ -34,7 +39,7 @@ impl ServiceRequest for InfoSyncReq {
         support_protocols: Protocol::all(),
     };
 
-    fn encode(_req: Self, app_info: &AppInfo, session: &Session) -> anyhow::Result<Bytes> {
+    fn encode(self, env: &PacketEnv<'_>) -> anyhow::Result<Bytes> {
         // todo support android
         let pkt = SsoInfoSyncRequest {
             sync_flag: Some(735),
@@ -54,17 +59,17 @@ impl ServiceRequest for InfoSyncReq {
                 int_cfg: HashMap::new(),
             }),
             register_info: Some(RegisterInfo {
-                guid: Some(hex::encode_upper(session.guid.as_slice())),
+                guid: Some(hex::encode_upper(env.auth.guid.as_slice())),
                 kick_pc: Some(0),
-                build_ver: Some(app_info.current_version.clone()),
+                build_ver: Some(env.app_info.current_version.clone()),
                 is_first_register_proxy_online: Some(1),
                 locale_id: Some(2052),
                 device_info: Some(DeviceInfo {
-                    dev_name: Some(session.device_name.clone()),
-                    dev_type: Some(app_info.kernel.clone()),
+                    dev_name: Some(self.device_name),
+                    dev_type: Some(env.app_info.kernel.clone()),
                     os_ver: Some("".to_string()),
                     brand: Some("".to_string()),
-                    vendor_os_name: Some(app_info.vendor_os.clone()),
+                    vendor_os_name: Some(env.app_info.vendor_os.clone()),
                 }),
                 set_mute: Some(0),
                 register_vendor_type: Some(6),
@@ -86,11 +91,7 @@ impl ServiceRequest for InfoSyncReq {
         Ok(Bytes::from(pkt.encode_to_vec()))
     }
 
-    fn decode(
-        data: Bytes,
-        _app_info: &AppInfo,
-        _session: &Session,
-    ) -> anyhow::Result<Self::Response> {
+    fn decode(data: Bytes, _env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
         let resp = SsoSyncInfoResponse::decode(data)?;
         let msg = resp
             .register_response
@@ -101,18 +102,14 @@ impl ServiceRequest for InfoSyncReq {
     }
 }
 
-impl ServiceContext {
-    pub(crate) async fn register(&self) -> anyhow::Result<InfoSyncResponse> {
-        let resp = self.send_request(InfoSyncReq).await?;
-        Ok(resp)
-    }
+pub(super) async fn register(ctx: &ServiceContext) -> anyhow::Result<InfoSyncResponse> {
+    let device_name = require_session(ctx)?.device_name.clone();
+    ctx.send_request(InfoSyncReq { device_name }).await
 }
 
 impl Bot {
     pub(crate) async fn try_online(&self) -> Result<(), RegisterError> {
-        let resp = self
-            .service
-            .register()
+        let resp = register(&self.service)
             .await
             .map_err(RegisterError::Transport)?;
 

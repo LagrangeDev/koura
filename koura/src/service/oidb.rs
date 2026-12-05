@@ -4,8 +4,8 @@ use prost::Message;
 use thiserror::Error;
 
 use crate::{
-    common::{AppInfo, Protocol, Session},
-    service::{EncryptType, Metadata, RequestType, ServiceRequest},
+    common::Protocol,
+    service::{EncryptType, Metadata, PacketEnv, RequestType, ServiceRequest},
     utils::marker::CommandMarker,
 };
 
@@ -48,9 +48,8 @@ pub trait OidbServiceRequest: OidbCommandMarker + Send + 'static {
     type Response: Send + 'static;
     const SUPPORT_PROTOCOLS: Protocol;
 
-    fn encode(req: Self, app_info: &AppInfo, session: &Session) -> anyhow::Result<Bytes>;
-    fn decode(data: Bytes, app_info: &AppInfo, session: &Session)
-    -> anyhow::Result<Self::Response>;
+    fn encode(self, env: &PacketEnv<'_>) -> anyhow::Result<Bytes>;
+    fn decode(data: Bytes, env: &PacketEnv<'_>) -> anyhow::Result<Self::Response>;
 }
 
 impl<T: OidbServiceRequest> ServiceRequest for T {
@@ -61,8 +60,8 @@ impl<T: OidbServiceRequest> ServiceRequest for T {
         support_protocols: T::SUPPORT_PROTOCOLS,
     };
 
-    fn encode(req: Self, app_info: &AppInfo, session: &Session) -> anyhow::Result<Bytes> {
-        let oidb_data = T::encode(req, app_info, session)?;
+    fn encode(self, env: &PacketEnv<'_>) -> anyhow::Result<Bytes> {
+        let oidb_data = T::encode(self, env)?;
         let data = encode(
             <T as OidbCommandMarker>::COMMAND,
             T::SERVICE,
@@ -72,12 +71,8 @@ impl<T: OidbServiceRequest> ServiceRequest for T {
         Ok(data)
     }
 
-    fn decode(
-        data: Bytes,
-        app_info: &AppInfo,
-        session: &Session,
-    ) -> anyhow::Result<Self::Response> {
+    fn decode(data: Bytes, env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
         let oidb_data = decode(data)?;
-        T::decode(oidb_data, app_info, session)
+        T::decode(oidb_data, env)
     }
 }

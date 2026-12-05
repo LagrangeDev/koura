@@ -10,8 +10,10 @@ use std::{
 };
 
 use ahash::AHashMap;
+use arc_swap::ArcSwap;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
+use koura_proto::common::v2::SsoSecureInfo;
 #[cfg(feature = "opentelemetry")]
 use opentelemetry::{InstrumentationScope, KeyValue, global, metrics::Counter};
 use thiserror::Error;
@@ -26,15 +28,11 @@ use tracing::{debug, error, info, warn};
 
 use crate::{
     common::{
-        AppInfo, Session, Sign,
+        AppInfo, SsoAuth,
         network::{LengthCodec, NetworkConfig, Packet, TcpConnector, reconnect_delay},
     },
     event::EventContext,
-    service::{
-        Metadata,
-        packet::sso_packet::SsoPacket,
-        system::alive::{ALIVE_COMMAND, ALIVE_METADATA, ALIVE_PAYLOAD},
-    },
+    service::{Metadata, PacketEnv, packet::sso_packet::SsoPacket},
 };
 
 const SEND_CHANNEL_CAPACITY: usize = 256;
@@ -44,13 +42,15 @@ const CONN_EVENT_CAPACITY: usize = 32;
 const CLOSE_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Error)]
-pub(crate) enum PacketError {
+pub enum PacketError {
     #[error("connection disconnected")]
     Disconnected,
     #[error("transport closed")]
     Closed,
     #[error("packet request timeout")]
     Timeout,
+    #[error("sign request timeout")]
+    SignTimeout,
     #[error("sign failed: {0}")]
     Sign(#[source] anyhow::Error),
 }
@@ -70,8 +70,6 @@ pub(crate) enum DisconnectReason {
     Io(String),
     #[error("write timeout")]
     WriteTimeout,
-    #[error("heartbeat timeout")]
-    HeartbeatTimeout,
     #[error("forced reconnect: {0}")]
     Forced(&'static str),
     #[error("shutdown")]
@@ -127,9 +125,8 @@ impl PacketMetrics {
 
 pub(crate) struct PacketContext {
     app_info: Arc<AppInfo>,
-    session: Arc<Session>,
-    sequence: Arc<AtomicI32>,
-    sign: Box<dyn Sign>,
+    sso_auth: Arc<ArcSwap<SsoAuth>>,
+    sequence: AtomicI32,
     config: NetworkConfig,
 
     send_tx: mpsc::Sender<OutboundRequest>,
@@ -154,9 +151,8 @@ impl Debug for PacketContext {
 impl PacketContext {
     pub(crate) async fn connect_with(
         app_info: Arc<AppInfo>,
-        session: Arc<Session>,
+        sso_auth: Arc<ArcSwap<SsoAuth>>,
         event: Arc<EventContext>,
-        sign: Box<dyn Sign>,
         config: NetworkConfig,
     ) -> Result<(Self, mpsc::Receiver<ConnEvent>), io::Error> {
         let connector = TcpConnector::new(config.clone());
@@ -165,7 +161,7 @@ impl PacketContext {
         #[cfg(feature = "opentelemetry")]
         let metrics = Arc::new(PacketMetrics::new());
 
-        let sequence = Arc::new(AtomicI32::new(1));
+        let sequence = AtomicI32::new(1);
         let (send_tx, send_rx) = mpsc::channel(SEND_CHANNEL_CAPACITY);
         let (ctrl_tx, ctrl_rx) = mpsc::channel(CTRL_CHANNEL_CAPACITY);
         let (event_tx, event_rx) = mpsc::channel(CONN_EVENT_CAPACITY);
@@ -176,9 +172,8 @@ impl PacketContext {
             connector,
             config: config.clone(),
             app_info: app_info.clone(),
-            session: session.clone(),
+            sso_auth: sso_auth.clone(),
             event,
-            sequence: sequence.clone(),
             send_rx,
             ctrl_rx,
             event_tx,
@@ -193,9 +188,8 @@ impl PacketContext {
         Ok((
             Self {
                 app_info,
-                session,
+                sso_auth,
                 sequence,
-                sign,
                 config,
                 send_tx,
                 ctrl_tx,
@@ -211,6 +205,10 @@ impl PacketContext {
 
     pub(crate) fn next_sequence(&self) -> i32 {
         self.sequence.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.shutdown.is_cancelled() || *self.state_rx.borrow() == ConnState::Closed
     }
 
     #[allow(dead_code)]
@@ -239,27 +237,16 @@ impl PacketContext {
         &self,
         sso_packet: SsoPacket,
         metadata: &Metadata,
+        secure_info: Option<SsoSecureInfo>,
     ) -> Result<SsoPacket, PacketError> {
-        if self.shutdown.is_cancelled() || *self.state_rx.borrow() == ConnState::Closed {
+        if self.is_closed() {
             return Err(PacketError::Closed);
         }
 
         let app_info = self.app_info.deref();
-        let session = self.session.deref();
+        let auth = self.sso_auth.load();
 
-        let secure_info = self
-            .sign
-            .get_sec_sign(
-                sso_packet.command.as_str(),
-                sso_packet.sequence,
-                sso_packet.data.clone(),
-                session,
-                app_info,
-            )
-            .await
-            .map_err(PacketError::Sign)?;
-
-        let data = sso_packet.encode(metadata, app_info, session, secure_info);
+        let data = sso_packet.encode(metadata, app_info, auth.as_ref(), secure_info);
         let seq = sso_packet.sequence;
         let command = sso_packet.command;
         let packet_len = sso_packet.data.len();
@@ -281,7 +268,7 @@ impl PacketContext {
             self.metrics.sso_tx.add(
                 1,
                 &[
-                    KeyValue::new("uin", self.session.uin()),
+                    KeyValue::new("uin", auth.uin),
                     KeyValue::new("command", command.clone()),
                 ],
             );
@@ -309,9 +296,8 @@ struct PacketActor {
     connector: TcpConnector,
     config: NetworkConfig,
     app_info: Arc<AppInfo>,
-    session: Arc<Session>,
+    sso_auth: Arc<ArcSwap<SsoAuth>>,
     event: Arc<EventContext>,
-    sequence: Arc<AtomicI32>,
 
     send_rx: mpsc::Receiver<OutboundRequest>,
     ctrl_rx: mpsc::Receiver<ControlCmd>,
@@ -485,11 +471,6 @@ impl PacketActor {
         };
         tokio::pin!(write_loop);
 
-        let alive_interval = self.config.alive_interval;
-        let mut alive_tick = time::interval_at(Instant::now() + alive_interval, alive_interval);
-        alive_tick.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
-        let mut pending_alive: Option<(i32, Instant)> = None;
-
         loop {
             if self.shutdown.is_cancelled() {
                 drop(write_tx);
@@ -520,7 +501,7 @@ impl PacketActor {
 
                 packet = stream.next() => match packet {
                     Some(Ok(packet)) => {
-                        self.handle_incoming(packet, pending, &mut pending_alive);
+                        self.handle_incoming(packet, pending);
                         if self.shutdown.is_cancelled() {
                             drop(write_tx);
                             let _ = write_loop.await;
@@ -542,6 +523,9 @@ impl PacketActor {
                         if req.reply.is_closed() {
                             continue;
                         }
+                        if pending.len() >= 64 {
+                            pending.retain(|_, tx| !tx.is_closed());
+                        }
                         pending.insert(req.seq, req.reply);
                         permit.send(req.data);
                     }
@@ -556,32 +540,6 @@ impl PacketActor {
                     Ok(()) => return SessionExit::Shutdown,
                     Err(reason) => return SessionExit::Disconnected(reason),
                 },
-
-                _ = alive_tick.tick() => {
-                    pending.retain(|_, tx| !tx.is_closed());
-                    if pending_alive.is_none() {
-                        let (seq, data) = self.build_alive_packet();
-                        match write_tx.try_send(data) {
-                            Ok(()) => {
-                                debug!(seq, "send alive heartbeat");
-                                pending_alive = Some((seq, Instant::now() + self.config.alive_timeout));
-                            }
-                            Err(mpsc::error::TrySendError::Full(_)) => {
-                                warn!("write queue full, skip alive heartbeat");
-                            }
-                            Err(mpsc::error::TrySendError::Closed(_)) => {
-                                return SessionExit::Disconnected(DisconnectReason::Io(
-                                    "writer closed".to_string(),
-                                ));
-                            }
-                        }
-                    }
-                },
-
-                _ = wait_alive_deadline(pending_alive) => {
-                    warn!(seq = pending_alive.map(|(s, _)| s), "alive heartbeat timeout");
-                    return SessionExit::Disconnected(DisconnectReason::HeartbeatTimeout);
-                },
             }
         }
     }
@@ -590,15 +548,15 @@ impl PacketActor {
         &self,
         packet: Packet,
         pending: &mut AHashMap<i32, oneshot::Sender<Result<SsoPacket, PacketError>>>,
-        pending_alive: &mut Option<(i32, Instant)>,
     ) {
-        match SsoPacket::decode(packet.0, self.session.deref()) {
+        let auth = self.sso_auth.load();
+        match SsoPacket::decode(packet.0, auth.as_ref()) {
             Ok(pkt) => {
                 #[cfg(feature = "opentelemetry")]
                 self.metrics.sso_rx.add(
                     1,
                     &[
-                        KeyValue::new("uin", self.session.uin()),
+                        KeyValue::new("uin", auth.uin),
                         KeyValue::new("command", pkt.command.clone()),
                     ],
                 );
@@ -610,20 +568,16 @@ impl PacketActor {
                     "received packet"
                 );
 
-                if pending_alive.is_some_and(|(seq, _)| seq == pkt.sequence) {
-                    *pending_alive = None;
-                    return;
-                }
-
                 match pending.remove(&pkt.sequence) {
                     Some(sender) => {
                         let _ = sender.send(Ok(pkt));
                     }
                     None => {
-                        if let Err(e) =
-                            self.event
-                                .decode(pkt, self.app_info.deref(), self.session.deref())
-                        {
+                        let env = PacketEnv {
+                            app_info: self.app_info.deref(),
+                            auth: auth.as_ref(),
+                        };
+                        if let Err(e) = self.event.decode(pkt, &env) {
                             error!(err = ?e, "failed to decode packet");
                         }
                     }
@@ -633,18 +587,6 @@ impl PacketActor {
                 error!(err = %e, "error decoding Sso packet");
             }
         }
-    }
-
-    fn build_alive_packet(&self) -> (i32, Bytes) {
-        let seq = self.sequence.fetch_add(1, Ordering::Relaxed);
-        let pkt = SsoPacket {
-            command: ALIVE_COMMAND.to_string(),
-            data: Bytes::from_static(ALIVE_PAYLOAD),
-            sequence: seq,
-            ..Default::default()
-        };
-        let encoded = pkt.encode(&ALIVE_METADATA, &self.app_info, &self.session, None);
-        (seq, encoded)
     }
 }
 
@@ -659,13 +601,6 @@ async fn next_send(
     Some((permit, req))
 }
 
-async fn wait_alive_deadline(pending_alive: Option<(i32, Instant)>) {
-    match pending_alive {
-        Some((_, deadline)) => time::sleep_until(deadline).await,
-        None => std::future::pending().await,
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod test_support {
     use std::time::Duration;
@@ -675,7 +610,9 @@ pub(crate) mod test_support {
     use koura_proto::common::v2::SsoSecureInfo;
 
     use crate::{
-        common::{AppInfo, NetworkConfig, Protocol, Session, Sig, Sign, WtLoginSdkInfo},
+        common::{
+            AppInfo, NetworkConfig, Protocol, Session, Sig, Sign, SignContext, WtLoginSdkInfo,
+        },
         service::EncryptType,
         utils::{
             binary::{Prefix, Reader, Writer},
@@ -690,11 +627,7 @@ pub(crate) mod test_support {
     impl Sign for NoopSign {
         async fn get_sec_sign(
             &self,
-            _command: &str,
-            _seq: i32,
-            _body: Bytes,
-            _session: &Session,
-            _app_info: &AppInfo,
+            _ctx: &SignContext<'_>,
         ) -> anyhow::Result<Option<SsoSecureInfo>> {
             Ok(None)
         }
@@ -809,11 +742,21 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn encode_server_sso_frame(seq: i32, command: &str, body: &[u8]) -> Bytes {
+        encode_server_sso_frame_with_status(seq, 0, "", command, body)
+    }
+
+    pub(crate) fn encode_server_sso_frame_with_status(
+        seq: i32,
+        ret_code: i32,
+        extra: &str,
+        command: &str,
+        body: &[u8],
+    ) -> Bytes {
         let mut sso = Writer::new();
         sso.write_with_prefix(Prefix::U32, true, |w| {
             w.write_i32(seq)
-                .write_i32(0)
-                .write_str_with_prefix(Prefix::U32, true, "")
+                .write_i32(ret_code)
+                .write_str_with_prefix(Prefix::U32, true, extra)
                 .write_str_with_prefix(Prefix::U32, true, command)
                 .write_bytes_with_prefix(Prefix::U32, true, [])
                 .write_u32(0)
@@ -844,7 +787,7 @@ mod tests {
     use super::{
         ConnEvent, ConnState, DisconnectReason, PacketContext, PacketError,
         test_support::{
-            NoopSign, decode_client_sso_frame, encode_server_sso_frame, test_app_info, test_config,
+            decode_client_sso_frame, encode_server_sso_frame, test_app_info, test_config,
             test_session_with_sigs,
         },
     };
@@ -854,10 +797,7 @@ mod tests {
             network::{LengthCodec, NetworkConfig, Packet},
         },
         event::{Dispatcher, EventContext},
-        service::{
-            EncryptType, Metadata, RequestType, packet::sso_packet::SsoPacket,
-            system::alive::ALIVE_COMMAND,
-        },
+        service::{EncryptType, Metadata, RequestType, packet::sso_packet::SsoPacket},
     };
 
     const TEST_META: Metadata = Metadata {
@@ -867,11 +807,11 @@ mod tests {
     };
 
     async fn connect_test_packet(cfg: NetworkConfig) -> (PacketContext, mpsc::Receiver<ConnEvent>) {
+        let session = test_session_with_sigs();
         PacketContext::connect_with(
             Arc::new(test_app_info()),
-            Arc::new(test_session_with_sigs()),
+            session.sso_auth_store(),
             Arc::new(EventContext::new(Dispatcher::new())),
-            Box::new(NoopSign),
             cfg,
         )
         .await
@@ -914,81 +854,18 @@ mod tests {
         let (r1, r2) = tokio::join!(
             ctx.send_sso_request(
                 make_req(ctx.next_sequence(), "Test.One", b"one"),
-                &TEST_META
+                &TEST_META,
+                None,
             ),
             ctx.send_sso_request(
                 make_req(ctx.next_sequence(), "Test.Two", b"two"),
-                &TEST_META
+                &TEST_META,
+                None,
             ),
         );
 
         assert_eq!(r1.unwrap().data, Bytes::from_static(b"one"));
         assert_eq!(r2.unwrap().data, Bytes::from_static(b"two"));
-
-        ctx.shutdown().await;
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn alive_heartbeat_timeout_triggers_reconnect() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-
-        let server = tokio::spawn(async move {
-            // Conn 1: blackhole — read Heartbeat.Alive without replying and keep socket open.
-            let (socket1, _) = listener.accept().await.unwrap();
-            let mut framed1 = Framed::new(socket1, LengthCodec);
-            let p1 = framed1.next().await.unwrap().unwrap();
-            let (_, cmd1, _) = decode_client_sso_frame(p1.0, &[0; 16]).unwrap();
-            assert_eq!(cmd1, ALIVE_COMMAND);
-            let _hold_open = framed1;
-
-            // Conn 2: healthy server replies to heartbeats and requests.
-            let (socket2, _) = listener.accept().await.unwrap();
-            let mut framed2 = Framed::new(socket2, LengthCodec);
-            while let Some(Ok(p)) = framed2.next().await {
-                let (s, c, b) = decode_client_sso_frame(p.0, &[0; 16]).unwrap();
-                framed2
-                    .send(Packet(encode_server_sso_frame(s, &c, &b)))
-                    .await
-                    .unwrap();
-                if c == "Test.Recovered" {
-                    break;
-                }
-            }
-        });
-
-        let mut cfg = test_config(addr);
-        cfg.alive_interval = Duration::from_millis(40);
-        cfg.alive_timeout = Duration::from_millis(40);
-        let (ctx, mut events) = connect_test_packet(cfg).await;
-
-        assert!(matches!(
-            time::timeout(Duration::from_secs(1), events.recv())
-                .await
-                .unwrap()
-                .unwrap(),
-            ConnEvent::Disconnected {
-                generation: 1,
-                reason: DisconnectReason::HeartbeatTimeout
-            }
-        ));
-        assert!(matches!(
-            time::timeout(Duration::from_secs(1), events.recv())
-                .await
-                .unwrap()
-                .unwrap(),
-            ConnEvent::Connected { generation: 2 }
-        ));
-
-        let resp = ctx
-            .send_sso_request(
-                make_req(ctx.next_sequence(), "Test.Recovered", b"alive"),
-                &TEST_META,
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.data, Bytes::from_static(b"alive"));
 
         ctx.shutdown().await;
         server.await.unwrap();
@@ -1021,6 +898,7 @@ mod tests {
             .send_sso_request(
                 make_req(ctx.next_sequence(), "Test.Inflight", b"x"),
                 &TEST_META,
+                None,
             )
             .await
             .unwrap_err();
@@ -1045,6 +923,7 @@ mod tests {
             .send_sso_request(
                 make_req(ctx.next_sequence(), "Test.Backoff", b"x"),
                 &TEST_META,
+                None,
             )
             .await
             .unwrap_err();
@@ -1059,7 +938,8 @@ mod tests {
         assert!(matches!(
             ctx.send_sso_request(
                 make_req(ctx.next_sequence(), "Test.Closed", b"x"),
-                &TEST_META
+                &TEST_META,
+                None,
             )
             .await
             .unwrap_err(),

@@ -1,8 +1,10 @@
 mod app;
 mod appinfo;
+mod auth;
 mod bot;
 mod cache;
 pub mod entity;
+mod extensions;
 pub(crate) mod highway;
 pub(crate) mod network;
 pub(crate) mod packet;
@@ -11,9 +13,12 @@ mod sign;
 
 pub use app::{App, Context};
 pub use appinfo::{AppInfo, Protocol, Sig, WtLoginSdkInfo};
+pub use auth::SsoAuth;
 pub use bot::{Bot, BotBuilder};
 pub use cache::{FriendCache, GroupCache};
+pub use extensions::Extensions;
 pub use network::NetworkConfig;
+pub use packet::PacketError;
 pub(crate) use packet::PacketContext;
 pub use session::Session;
-pub use sign::{DEFAULT_PC_CMD_LIST, GenericSign, Sign, SsoSecureInfo};
+pub use sign::{DEFAULT_PC_CMD_LIST, GenericSign, Sign, SignContext, SsoSecureInfo};

@@ -7,8 +7,8 @@ use koura_proto::system::v2::{SilenceState, SsoHeartBeatRequest, SsoHeartBeatRes
 use prost::Message;
 
 use crate::{
-    common::{AppInfo, Protocol, Session},
-    service::{EncryptType, Metadata, RequestType, ServiceContext, ServiceRequest},
+    common::Protocol,
+    service::{EncryptType, Metadata, PacketEnv, RequestType, ServiceContext, ServiceRequest},
 };
 
 pub(crate) const DEFAULT_SSO_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(270);
@@ -29,8 +29,8 @@ impl ServiceRequest for SsoHeartBeatEventReq {
         support_protocols: Protocol::all(),
     };
 
-    fn encode(_req: Self, app_info: &AppInfo, _session: &Session) -> anyhow::Result<Bytes> {
-        match app_info.protocol {
+    fn encode(self, env: &PacketEnv<'_>) -> anyhow::Result<Bytes> {
+        match env.app_info.protocol {
             protocol if Protocol::PC.contains(protocol) => Ok(SsoHeartBeatRequest {
                 r#type: Some(1),
                 ..Default::default()
@@ -53,11 +53,7 @@ impl ServiceRequest for SsoHeartBeatEventReq {
         }
     }
 
-    fn decode(
-        data: Bytes,
-        _app_info: &AppInfo,
-        _session: &Session,
-    ) -> anyhow::Result<Self::Response> {
+    fn decode(data: Bytes, _env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
         let resp = SsoHeartBeatResponse::decode(data)?;
         Ok(SsoHeartBeatEventResp {
             interval: resp.interval.unwrap_or_default(),
@@ -65,17 +61,15 @@ impl ServiceRequest for SsoHeartBeatEventReq {
     }
 }
 
-impl ServiceContext {
-    pub async fn sso_heartbeat(&self) -> anyhow::Result<Duration> {
-        let resp = self.send_request(SsoHeartBeatEventReq).await?;
-        let interval = if resp.interval == 0 {
-            DEFAULT_SSO_HEARTBEAT_INTERVAL
-        } else {
-            Duration::from_secs(
-                resp.interval
-                    .clamp(MIN_SSO_HEARTBEAT_SECS, MAX_SSO_HEARTBEAT_SECS),
-            )
-        };
-        Ok(interval)
-    }
+pub(super) async fn sso_heartbeat(ctx: &ServiceContext) -> anyhow::Result<Duration> {
+    let resp = ctx.send_request(SsoHeartBeatEventReq).await?;
+    let interval = if resp.interval == 0 {
+        DEFAULT_SSO_HEARTBEAT_INTERVAL
+    } else {
+        Duration::from_secs(
+            resp.interval
+                .clamp(MIN_SSO_HEARTBEAT_SECS, MAX_SSO_HEARTBEAT_SECS),
+        )
+    };
+    Ok(interval)
 }

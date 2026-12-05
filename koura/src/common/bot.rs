@@ -4,6 +4,7 @@ use std::{
         Arc, Mutex as StdMutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use delegate::delegate;
@@ -19,14 +20,15 @@ use tracing::{error, info, warn};
 
 use crate::{
     common::{
-        App, AppInfo, NetworkConfig, PacketContext, Session, Sign,
+        App, AppInfo, Extensions, NetworkConfig, PacketContext, Session, Sign,
         cache::Cache,
         highway::HighWayContext,
         packet::{ConnEvent, ConnState, DisconnectReason},
     },
     event::{BotOffline, Dispatcher, Event, EventContext, OfflineReason, SessionExpired},
     service::{
-        ServiceContext, login::RegisterError, system::sso_heartbeat::DEFAULT_SSO_HEARTBEAT_INTERVAL,
+        ServiceContext, SystemServiceExt, login::RegisterError,
+        system::sso_heartbeat::DEFAULT_SSO_HEARTBEAT_INTERVAL,
     },
 };
 
@@ -38,6 +40,7 @@ pub struct BotBuilder {
     sign_provider: Option<Box<dyn Sign>>,
     dispatcher: Dispatcher,
     network_config: NetworkConfig,
+    extensions: Extensions,
 }
 
 impl BotBuilder {
@@ -48,6 +51,7 @@ impl BotBuilder {
             sign_provider: None,
             dispatcher: Dispatcher::new(),
             network_config: NetworkConfig::default(),
+            extensions: Extensions::new(),
         }
     }
 
@@ -71,32 +75,43 @@ impl BotBuilder {
         self
     }
 
-    pub async fn run(self) -> anyhow::Result<Arc<Bot>> {
+    pub fn extension<T: Send + Sync + 'static>(mut self, value: T) -> Self {
+        self.extensions.insert(value);
+        self
+    }
+
+    pub async fn run(mut self) -> anyhow::Result<Arc<Bot>> {
         let app_info = Arc::new(self.app_info);
+        self.session.sync_sso_auth();
         let session = Arc::new(self.session);
+        let sso_auth = session.sso_auth_store();
         let sign_provider = self
             .sign_provider
             .ok_or_else(|| anyhow::anyhow!("sign provider not configured"))?;
+        let sign_timeout = self.network_config.sign_timeout;
+        let alive_interval = self.network_config.alive_interval;
+        let alive_timeout = self.network_config.alive_timeout;
         let event = Arc::new(EventContext::new(self.dispatcher));
+
+        self.extensions.insert(session.clone());
+        let extensions = Arc::new(self.extensions);
 
         let (packet, conn_events) = PacketContext::connect_with(
             app_info.clone(),
-            session.clone(),
+            sso_auth.clone(),
             event.clone(),
-            sign_provider,
             self.network_config,
         )
         .await?;
         let service = Arc::new(ServiceContext::new(
-            app_info.clone(),
-            session.clone(),
+            app_info,
+            sso_auth,
+            extensions,
+            sign_provider,
+            sign_timeout,
             packet,
         ));
-        let highway = Arc::new(HighWayContext::new(
-            service.clone(),
-            app_info.clone(),
-            session.clone(),
-        ));
+        let highway = Arc::new(HighWayContext::new(service.clone()));
         let cache = Arc::new(Cache::new(service.clone()));
 
         let shutdown = CancellationToken::new();
@@ -109,13 +124,17 @@ impl BotBuilder {
             event: event.clone(),
             service,
             highway,
+            alive_interval,
+            alive_timeout,
             shutdown: shutdown.clone(),
+            alive_heartbeat_cancel: StdMutex::new(None),
             sso_heartbeat_cancel: StdMutex::new(None),
             supervisor_handle: Mutex::new(None),
             #[cfg(feature = "opentelemetry")]
             metrics: BotMetrics::new(),
         });
         event.bind_bot(Arc::downgrade(&bot));
+        bot.start_alive_heartbeat();
         bot.spawn_supervisor(conn_events, shutdown).await;
         Ok(bot)
     }
@@ -131,7 +150,10 @@ pub struct Bot {
     pub(crate) service: Arc<ServiceContext>,
     pub(crate) highway: Arc<HighWayContext>,
 
+    alive_interval: Duration,
+    alive_timeout: Duration,
     shutdown: CancellationToken,
+    alive_heartbeat_cancel: StdMutex<Option<CancellationToken>>,
     sso_heartbeat_cancel: StdMutex<Option<CancellationToken>>,
     supervisor_handle: Mutex<Option<JoinHandle<()>>>,
 
@@ -172,6 +194,18 @@ impl BotMetrics {
 impl Bot {
     pub fn builder(app_info: AppInfo) -> BotBuilder {
         BotBuilder::new(app_info)
+    }
+
+    pub fn service(&self) -> &ServiceContext {
+        &self.service
+    }
+
+    pub fn app_info(&self) -> &AppInfo {
+        self.service.app_info()
+    }
+
+    pub fn extensions(&self) -> &Extensions {
+        self.service.extensions()
     }
 
     pub fn set_online(
@@ -220,6 +254,70 @@ impl Bot {
         let weak = Arc::downgrade(self);
         let handle = tokio::spawn(supervisor_loop(weak, conn_events, shutdown));
         *self.supervisor_handle.lock().await = Some(handle);
+    }
+
+    pub(crate) fn start_alive_heartbeat(&self) {
+        let token = self.shutdown.child_token();
+        {
+            let mut slot = self
+                .alive_heartbeat_cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(prev) = slot.replace(token.clone()) {
+                prev.cancel();
+            }
+        }
+
+        let service = self.service.clone();
+        let alive_interval = self.alive_interval;
+        let alive_timeout = self.alive_timeout;
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    _ = time::sleep(alive_interval) => {}
+                }
+
+                let res = tokio::select! {
+                    _ = token.cancelled() => break,
+                    res = time::timeout(alive_timeout, service.heart_beat()) => res,
+                };
+
+                match res {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        if token.is_cancelled() {
+                            break;
+                        }
+                        warn!(err = %e, "alive heartbeat failed");
+                        if service.packet.state() == ConnState::Connected {
+                            service.packet.force_reconnect("alive heartbeat failed");
+                        }
+                        break;
+                    }
+                    Err(_) => {
+                        if token.is_cancelled() {
+                            break;
+                        }
+                        warn!("alive heartbeat timeout");
+                        if service.packet.state() == ConnState::Connected {
+                            service.packet.force_reconnect("alive heartbeat timeout");
+                        }
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    pub(crate) fn cancel_alive_heartbeat(&self) {
+        let mut slot = self
+            .alive_heartbeat_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(token) = slot.take() {
+            token.cancel();
+        }
     }
 
     pub(crate) fn start_sso_heartbeat(&self) {
@@ -283,6 +381,7 @@ impl Bot {
     pub(crate) fn handle_kick(&self, title: String, message: String) {
         warn!(title = %title, message = %message, "bot kicked by server");
         self.set_desired_online(false);
+        self.cancel_alive_heartbeat();
         self.cancel_sso_heartbeat();
         self.service.packet.trigger_shutdown();
         self.shutdown.cancel();
@@ -304,6 +403,7 @@ impl Bot {
 
     pub async fn shutdown(&self) {
         self.set_desired_online(false);
+        self.cancel_alive_heartbeat();
         self.cancel_sso_heartbeat();
         self.shutdown.cancel();
         self.service.packet.shutdown().await;
@@ -329,6 +429,7 @@ impl Bot {
     }
 
     fn handle_network_disconnect(&self, generation: u64, reason: DisconnectReason) {
+        self.cancel_alive_heartbeat();
         self.cancel_sso_heartbeat();
         if self.online.swap(false, Ordering::SeqCst) {
             warn!(generation, ?reason, "bot offline due to network disconnect");
@@ -412,6 +513,7 @@ async fn supervisor_loop(
                 bot.handle_network_disconnect(generation, reason);
             }
             ConnEvent::Connected { generation } => {
+                bot.start_alive_heartbeat();
                 tokio::select! {
                     _ = shutdown.cancelled() => break,
                     _ = bot.handle_reconnected(generation) => {}
@@ -423,6 +525,7 @@ async fn supervisor_loop(
 
 impl Drop for Bot {
     fn drop(&mut self) {
+        self.cancel_alive_heartbeat();
         self.cancel_sso_heartbeat();
         self.shutdown.cancel();
         self.service.packet.trigger_shutdown();
@@ -676,6 +779,59 @@ mod tests {
         assert_eq!(expired_msg, "ticket expired");
         assert!(!bot.desired_online.load(Ordering::SeqCst));
         assert!(!bot.online.load(Ordering::SeqCst));
+
+        bot.shutdown().await;
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn alive_heartbeat_timeout_triggers_reconnect() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+
+        let (reconnected_tx, reconnected_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            // Conn 1: blackhole — read Heartbeat.Alive without replying and keep socket open.
+            let (socket1, _) = listener.accept().await.unwrap();
+            let mut framed1 = Framed::new(socket1, LengthCodec);
+            let p1 = framed1.next().await.unwrap().unwrap();
+            let (_, cmd1, _) = decode_client_sso_frame(p1.0, &[0; 16]).unwrap();
+            assert_eq!(cmd1, "Heartbeat.Alive");
+            let _hold_open = framed1;
+
+            // Conn 2: healthy server replies to Heartbeat.Alive.
+            let (socket2, _) = listener.accept().await.unwrap();
+            let _ = reconnected_tx.send(());
+            let mut framed2 = Framed::new(socket2, LengthCodec);
+            while let Some(Ok(p)) = framed2.next().await {
+                let (s, c, b) = decode_client_sso_frame(p.0, &[0; 16]).unwrap();
+                framed2
+                    .send(Packet(encode_server_sso_frame(s, &c, &b)))
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let mut cfg = test_config(addr);
+        cfg.alive_interval = Duration::from_millis(40);
+        cfg.alive_timeout = Duration::from_millis(40);
+
+        let bot = Bot::builder(test_app_info())
+            .session(test_session_with_sigs())
+            .sign_provider(Box::new(NoopSign))
+            .network_config(cfg)
+            .run()
+            .await
+            .unwrap();
+
+        time::timeout(Duration::from_secs(1), reconnected_rx)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // After reconnect, Heartbeat.Alive succeeds on the new connection.
+        use crate::service::SystemServiceExt;
+        bot.service().heart_beat().await.unwrap();
 
         bot.shutdown().await;
         server.await.unwrap();

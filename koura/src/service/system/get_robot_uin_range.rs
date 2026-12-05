@@ -4,8 +4,8 @@ use koura_proto::service::v2::{RobotUinRangeReq, RobotUinRangeResp};
 use prost::Message;
 
 use crate::{
-    common::{AppInfo, Bot, Protocol, Session},
-    service::{OidbServiceRequest, ServiceContext},
+    common::{Bot, Protocol},
+    service::{OidbServiceRequest, PacketEnv, ServiceContext, system::SystemServiceExt},
 };
 
 #[oidb_command(0x496, 0, reserved = 1)]
@@ -19,7 +19,7 @@ impl OidbServiceRequest for GetRobotUinRangeReq {
     type Response = GetRobotUinRangeResp;
     const SUPPORT_PROTOCOLS: Protocol = Protocol::all();
 
-    fn encode(_req: Self, _app_info: &AppInfo, _session: &Session) -> anyhow::Result<Bytes> {
+    fn encode(self, _env: &PacketEnv<'_>) -> anyhow::Result<Bytes> {
         let req = RobotUinRangeReq {
             just_fetch_msg_config: Some(1),
             r#type: Some(1),
@@ -29,11 +29,7 @@ impl OidbServiceRequest for GetRobotUinRangeReq {
         Ok(req.encode_to_vec().into())
     }
 
-    fn decode(
-        data: Bytes,
-        _app_info: &AppInfo,
-        _session: &Session,
-    ) -> anyhow::Result<Self::Response> {
+    fn decode(data: Bytes, _env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
         let resp = RobotUinRangeResp::decode(data)?;
         let ranges = resp
             .robot_config
@@ -51,11 +47,11 @@ impl OidbServiceRequest for GetRobotUinRangeReq {
     }
 }
 
-impl ServiceContext {
-    pub async fn get_robot_uin_range(&self) -> anyhow::Result<Vec<(i64, i64)>> {
-        let resp = self.send_request(GetRobotUinRangeReq).await?;
-        Ok(resp.ranges)
-    }
+pub(super) async fn get_robot_uin_range(
+    ctx: &ServiceContext,
+) -> anyhow::Result<Vec<(i64, i64)>> {
+    let resp = ctx.send_request(GetRobotUinRangeReq).await?;
+    Ok(resp.ranges)
 }
 
 impl Bot {

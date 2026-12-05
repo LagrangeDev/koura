@@ -5,3 +5,113 @@ mod send_message;
 mod utils;
 mod voice_download;
 mod voice_upload;
+
+use std::future::Future;
+
+use crate::{
+    message::{Image, MessageChain, Voice},
+    service::ServiceContext,
+};
+
+pub trait MessageServiceExt {
+    fn send_private_message(
+        &self,
+        uin: i64,
+        uid: String,
+        messages: MessageChain,
+    ) -> impl Future<Output = anyhow::Result<u64>> + Send;
+    fn send_group_message(
+        &self,
+        group: i64,
+        messages: MessageChain,
+    ) -> impl Future<Output = anyhow::Result<u64>> + Send;
+    fn send_group_poke(
+        &self,
+        group: i64,
+        uin: i64,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn send_friend_poke(&self, uin: i64) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn get_private_image_download_url(
+        &self,
+        uin: i64,
+        uid: String,
+        image: &Image,
+    ) -> impl Future<Output = anyhow::Result<String>> + Send;
+    fn get_group_image_download_url(
+        &self,
+        group: i64,
+        image: &Image,
+    ) -> impl Future<Output = anyhow::Result<String>> + Send;
+    fn get_private_voice_download_url(
+        &self,
+        uin: i64,
+        uid: String,
+        voice: &Voice,
+    ) -> impl Future<Output = anyhow::Result<String>> + Send;
+    fn get_group_voice_download_url(
+        &self,
+        group: i64,
+        voice: &Voice,
+    ) -> impl Future<Output = anyhow::Result<String>> + Send;
+}
+
+impl MessageServiceExt for ServiceContext {
+    async fn send_private_message(
+        &self,
+        uin: i64,
+        uid: String,
+        messages: MessageChain,
+    ) -> anyhow::Result<u64> {
+        send_message::send_private_message(self, uin, uid, messages).await
+    }
+
+    async fn send_group_message(
+        &self,
+        group: i64,
+        messages: MessageChain,
+    ) -> anyhow::Result<u64> {
+        send_message::send_group_message(self, group, messages).await
+    }
+
+    async fn send_group_poke(&self, group: i64, uin: i64) -> anyhow::Result<()> {
+        poke::send_group_poke(self, group, uin).await
+    }
+
+    async fn send_friend_poke(&self, uin: i64) -> anyhow::Result<()> {
+        poke::send_friend_poke(self, uin).await
+    }
+
+    async fn get_private_image_download_url(
+        &self,
+        uin: i64,
+        uid: String,
+        image: &Image,
+    ) -> anyhow::Result<String> {
+        image_download::get_private_image_download_url(self, uin, uid, image).await
+    }
+
+    async fn get_group_image_download_url(
+        &self,
+        group: i64,
+        image: &Image,
+    ) -> anyhow::Result<String> {
+        image_download::get_group_image_download_url(self, group, image).await
+    }
+
+    async fn get_private_voice_download_url(
+        &self,
+        uin: i64,
+        uid: String,
+        voice: &Voice,
+    ) -> anyhow::Result<String> {
+        voice_download::get_private_voice_download_url(self, uin, uid, voice).await
+    }
+
+    async fn get_group_voice_download_url(
+        &self,
+        group: i64,
+        voice: &Voice,
+    ) -> anyhow::Result<String> {
+        voice_download::get_group_voice_download_url(self, group, voice).await
+    }
+}

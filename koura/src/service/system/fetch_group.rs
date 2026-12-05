@@ -7,8 +7,8 @@ use koura_proto::service::v2::{
 use prost::Message;
 
 use crate::{
-    common::{AppInfo, Bot, Protocol, Session, entity::Group},
-    service::{OidbServiceRequest, ServiceContext},
+    common::{Bot, Protocol, entity::Group},
+    service::{OidbServiceRequest, PacketEnv, ServiceContext, system::SystemServiceExt},
 };
 
 #[oidb_command(0xfe5, 2)]
@@ -22,7 +22,7 @@ impl OidbServiceRequest for FetchGroupReq {
     type Response = FetchGroupResp;
     const SUPPORT_PROTOCOLS: Protocol = Protocol::all();
 
-    fn encode(_req: Self, _app_info: &AppInfo, _session: &Session) -> anyhow::Result<Bytes> {
+    fn encode(self, _env: &PacketEnv<'_>) -> anyhow::Result<Bytes> {
         let req = FetchGroupsRequest {
             config: Some(FetchGroupsRequestConfig {
                 config1: Some(FetchGroupsRequestConfig1 {
@@ -78,11 +78,7 @@ impl OidbServiceRequest for FetchGroupReq {
         Ok(req.encode_to_vec().into())
     }
 
-    fn decode(
-        data: Bytes,
-        _app_info: &AppInfo,
-        _session: &Session,
-    ) -> anyhow::Result<Self::Response> {
+    fn decode(data: Bytes, _env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
         let resp = FetchGroupsResponse::decode(data)?;
 
         let groups: Vec<Group> = resp
@@ -106,11 +102,9 @@ impl OidbServiceRequest for FetchGroupReq {
     }
 }
 
-impl ServiceContext {
-    pub async fn fetch_groups(&self) -> anyhow::Result<Vec<Group>> {
-        let resp = self.send_request(FetchGroupReq).await?;
-        Ok(resp.groups)
-    }
+pub(super) async fn fetch_groups(ctx: &ServiceContext) -> anyhow::Result<Vec<Group>> {
+    let resp = ctx.send_request(FetchGroupReq).await?;
+    Ok(resp.groups)
 }
 
 impl Bot {

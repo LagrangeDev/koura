@@ -7,25 +7,26 @@ use bytes::Bytes;
 pub use generic::GenericSign;
 pub use koura_proto::common::v2::SsoSecureInfo;
 
-use crate::common::{AppInfo, Session};
+use crate::{
+    common::{AppInfo, Extensions, SsoAuth},
+    service::ServiceContext,
+};
+
+#[derive(Debug)]
+pub struct SignContext<'a> {
+    pub command: &'a str,
+    pub seq: i32,
+    pub body: &'a Bytes,
+    pub app_info: &'a AppInfo,
+    pub auth: &'a SsoAuth,
+    pub extensions: &'a Extensions,
+    pub service: &'a ServiceContext,
+}
 
 #[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait Sign: Debug + Send + Sync {
-    async fn get_sec_sign(
-        &self,
-        command: &str,
-        seq: i32,
-        body: Bytes,
-        session: &Session,
-        app_info: &AppInfo,
-    ) -> anyhow::Result<Option<SsoSecureInfo>>;
-    async fn get_energy(&self, _uin: i64, _data: &str) -> anyhow::Result<Bytes> {
-        unimplemented!()
-    }
-    async fn get_debug_xwid(&self, _uin: i64, _data: &str) -> anyhow::Result<Bytes> {
-        unimplemented!()
-    }
+    async fn get_sec_sign(&self, ctx: &SignContext<'_>) -> anyhow::Result<Option<SsoSecureInfo>>;
 }
 
 pub const DEFAULT_PC_CMD_LIST: [&str; 432] = [

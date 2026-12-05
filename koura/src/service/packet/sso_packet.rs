@@ -4,7 +4,7 @@ use prost::Message;
 use thiserror::Error;
 
 use crate::{
-    common::{AppInfo, Protocol, Session},
+    common::{AppInfo, Protocol, SsoAuth},
     service::{EncryptType, Metadata, RequestType},
     utils::{
         binary::{Prefix, Reader, ReaderError, Writer},
@@ -41,7 +41,7 @@ impl SsoPacket {
         &self,
         metadata: &Metadata,
         app_info: &AppInfo,
-        session: &Session,
+        auth: &SsoAuth,
         sso_secure_info: Option<SsoSecureInfo>,
     ) -> Bytes {
         let mut writer = Writer::new();
@@ -54,21 +54,17 @@ impl SsoPacket {
                         .write_bytes([
                             0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                         ])
-                        .write_bytes_with_prefix(
-                            Prefix::U32,
-                            true,
-                            session.wlogin_sigs.load().a2.as_ref(),
-                        )
+                        .write_bytes_with_prefix(Prefix::U32, true, auth.a2.as_ref())
                         .write_str_with_prefix(Prefix::U32, true, self.command.as_str())
                         .write_u32(4)
-                        .write_str_with_prefix(Prefix::U32, true, hex::encode(session.guid))
+                        .write_str_with_prefix(Prefix::U32, true, hex::encode(auth.guid))
                         .write_u32(4)
                         .write_str_with_prefix(
                             Prefix::U16,
                             true,
                             app_info.current_version.as_str(),
                         );
-                    Self::write_sso_reserved_field(w, app_info, session, sso_secure_info);
+                    Self::write_sso_reserved_field(w, app_info, auth, sso_secure_info);
                 });
                 writer.write_bytes_with_prefix(Prefix::U32, true, self.data.as_ref());
             }
@@ -76,7 +72,7 @@ impl SsoPacket {
                 writer.write_with_prefix(Prefix::U32, true, |w| {
                     w.write_str_with_prefix(Prefix::U32, true, self.command.as_str())
                         .write_u32(4);
-                    Self::write_sso_reserved_field(w, app_info, session, sso_secure_info);
+                    Self::write_sso_reserved_field(w, app_info, auth, sso_secure_info);
                 });
                 writer.write_bytes_with_prefix(Prefix::U32, true, self.data.as_ref());
             }
@@ -86,7 +82,7 @@ impl SsoPacket {
 
         let cipher = match metadata.encrypt_type {
             EncryptType::None => sso_frame,
-            EncryptType::D2 => tea::encrypt(sso_frame, &session.wlogin_sigs.load().d2_key),
+            EncryptType::D2 => tea::encrypt(sso_frame, &auth.d2_key),
             EncryptType::Empty => tea::encrypt(sso_frame, &EMPTY_D2KEY),
         };
 
@@ -95,11 +91,7 @@ impl SsoPacket {
             RequestType::D2Auth => {
                 writer.write_u32(12).write_u8(metadata.encrypt_type as u8);
                 if metadata.encrypt_type == EncryptType::D2 {
-                    writer.write_bytes_with_prefix(
-                        Prefix::U32,
-                        true,
-                        session.wlogin_sigs.load().d2.as_ref(),
-                    );
+                    writer.write_bytes_with_prefix(Prefix::U32, true, auth.d2.as_ref());
                 } else {
                     writer.write_u32(4);
                 }
@@ -113,12 +105,12 @@ impl SsoPacket {
         };
         writer
             .write_u8(0)
-            .write_str_with_prefix(Prefix::U32, true, session.uin().to_string())
+            .write_str_with_prefix(Prefix::U32, true, auth.uin.to_string())
             .write_bytes(cipher);
         writer.to_bytes()
     }
 
-    pub(crate) fn decode(data: Bytes, session: &Session) -> Result<SsoPacket, DecodeError> {
+    pub(crate) fn decode(data: Bytes, auth: &SsoAuth) -> Result<SsoPacket, DecodeError> {
         let mut reader = Reader::new(data);
         let _protocol = reader.read_u32()?;
         let auth_flag = reader.read_u8()?;
@@ -130,7 +122,7 @@ impl SsoPacket {
         let decrypted = match EncryptType::from_repr(auth_flag) {
             Some(EncryptType::None) => encrypted,
             Some(EncryptType::Empty) => tea::decrypt(encrypted, &EMPTY_D2KEY),
-            Some(EncryptType::D2) => tea::decrypt(encrypted, &session.wlogin_sigs.load().d2_key),
+            Some(EncryptType::D2) => tea::decrypt(encrypted, &auth.d2_key),
             None => {
                 return Err(DecodeError::UnknownAuthFlag(auth_flag));
             }
@@ -167,12 +159,12 @@ impl SsoPacket {
     pub(crate) fn write_sso_reserved_field(
         writer: &mut Writer,
         app_info: &AppInfo,
-        session: &Session,
+        auth: &SsoAuth,
         sso_secure_info: Option<SsoSecureInfo>,
     ) {
         let mut reserved = SsoReserveFields {
             trace_parent: Some(generate_trace_parent()),
-            uid: Some(session.uid()),
+            uid: Some(auth.uid.clone()),
             sec_info: sso_secure_info,
             ..Default::default()
         };

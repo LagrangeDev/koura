@@ -6,9 +6,12 @@ use koura_proto::message::v2::{
 use prost::Message;
 
 use crate::{
-    common::{AppInfo, Bot, Protocol, Session, entity::Scene},
+    common::{Bot, Protocol, entity::Scene},
     message::MessageChain,
-    service::{EncryptType, Metadata, RequestType, ServiceContext, ServiceRequest},
+    service::{
+        EncryptType, Metadata, PacketEnv, RequestType, ServiceContext, ServiceRequest,
+        message::MessageServiceExt,
+    },
 };
 
 #[command("MessageSvc.PbSendMsg")]
@@ -31,8 +34,8 @@ impl ServiceRequest for SendMessageReq {
         support_protocols: Protocol::all(),
     };
 
-    fn encode(req: Self, _app_info: &AppInfo, _session: &Session) -> anyhow::Result<Bytes> {
-        let elems = req.messages.encode(&req.scene)?;
+    fn encode(self, _env: &PacketEnv<'_>) -> anyhow::Result<Bytes> {
+        let elems = self.messages.encode(&self.scene)?;
         let msg_body = MessageBody {
             rich_text: Some(RichText {
                 elems,
@@ -41,7 +44,7 @@ impl ServiceRequest for SendMessageReq {
             ..Default::default()
         };
 
-        let routing_head = match req.scene {
+        let routing_head = match self.scene {
             Scene::Private(uin, uid) => SendRoutingHead {
                 c2_c: Some(C2c {
                     peer_uin: Some(uin),
@@ -68,63 +71,57 @@ impl ServiceRequest for SendMessageReq {
             routing_head: Some(routing_head),
             content_head: Some(content_head),
             message_body: Some(msg_body),
-            client_sequence: Some(req.client_sequence),
-            random: Some(req.random),
+            client_sequence: Some(self.client_sequence),
+            random: Some(self.random),
         }
         .encode_to_vec()
         .into())
     }
 
-    fn decode(
-        data: Bytes,
-        _app_info: &AppInfo,
-        _session: &Session,
-    ) -> anyhow::Result<Self::Response> {
+    fn decode(data: Bytes, _env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
         let resp = PbSendMsgResp::decode(data)?;
         Ok(SendMessageResp(resp))
     }
 }
 
-impl ServiceContext {
-    /// 发送私聊消息，返回client_seq
-    pub(crate) async fn send_private_message(
-        &self,
-        uin: i64,
-        uid: String,
-        messages: MessageChain,
-    ) -> anyhow::Result<u64> {
-        let req = SendMessageReq {
-            scene: Scene::Private(uin, uid),
-            messages,
-            client_sequence: rand::random(),
-            random: rand::random(),
-        };
-        let resp = self.send_request(req).await?.0;
-        if resp.client_sequence() == 0 {
-            Err(anyhow::anyhow!("private message send failed"))
-        } else {
-            Ok(resp.client_sequence())
-        }
+/// 发送私聊消息，返回client_seq
+pub(super) async fn send_private_message(
+    ctx: &ServiceContext,
+    uin: i64,
+    uid: String,
+    messages: MessageChain,
+) -> anyhow::Result<u64> {
+    let req = SendMessageReq {
+        scene: Scene::Private(uin, uid),
+        messages,
+        client_sequence: rand::random(),
+        random: rand::random(),
+    };
+    let resp = ctx.send_request(req).await?.0;
+    if resp.client_sequence() == 0 {
+        Err(anyhow::anyhow!("private message send failed"))
+    } else {
+        Ok(resp.client_sequence())
     }
+}
 
-    /// 发送群聊消息，返回seq
-    pub async fn send_group_message(
-        &self,
-        group: i64,
-        messages: MessageChain,
-    ) -> anyhow::Result<u64> {
-        let req = SendMessageReq {
-            scene: Scene::Group(group),
-            messages,
-            client_sequence: rand::random(),
-            random: rand::random(),
-        };
-        let resp = self.send_request(req).await?.0;
-        if let Some(seq) = resp.sequence {
-            Ok(seq)
-        } else {
-            Err(anyhow::anyhow!("{}", resp.err_msg()))
-        }
+/// 发送群聊消息，返回seq
+pub(super) async fn send_group_message(
+    ctx: &ServiceContext,
+    group: i64,
+    messages: MessageChain,
+) -> anyhow::Result<u64> {
+    let req = SendMessageReq {
+        scene: Scene::Group(group),
+        messages,
+        client_sequence: rand::random(),
+        random: rand::random(),
+    };
+    let resp = ctx.send_request(req).await?.0;
+    if let Some(seq) = resp.sequence {
+        Ok(seq)
+    } else {
+        Err(anyhow::anyhow!("{}", resp.err_msg()))
     }
 }
 

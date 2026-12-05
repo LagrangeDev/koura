@@ -1,12 +1,10 @@
 use ahash::AHashSet;
 use anyhow::Context;
 use async_trait::async_trait;
-use bytes::Bytes;
 use koura_proto::common::v2::SsoSecureInfo;
 use serde::{Deserialize, Serialize};
 
-use super::{DEFAULT_PC_CMD_LIST, Sign};
-use crate::common::{AppInfo, Session};
+use super::{DEFAULT_PC_CMD_LIST, Sign, SignContext};
 
 #[derive(Debug)]
 pub struct GenericSign {
@@ -29,24 +27,17 @@ impl GenericSign {
 
 #[async_trait]
 impl Sign for GenericSign {
-    async fn get_sec_sign(
-        &self,
-        command: &str,
-        seq: i32,
-        body: Bytes,
-        session: &Session,
-        app_info: &AppInfo,
-    ) -> anyhow::Result<Option<SsoSecureInfo>> {
-        if !self.list.contains(&command) {
+    async fn get_sec_sign(&self, ctx: &SignContext<'_>) -> anyhow::Result<Option<SsoSecureInfo>> {
+        if !self.list.contains(ctx.command) {
             return Ok(None);
         };
         let payload = SignReq {
-            command: command.to_owned(),
-            seq,
-            uin: session.uin(),
-            guid: hex::encode(session.guid),
-            body: hex::encode_upper(body),
-            qua: app_info.qua.clone(),
+            command: ctx.command.to_owned(),
+            seq: ctx.seq,
+            uin: ctx.auth.uin,
+            guid: hex::encode(ctx.auth.guid),
+            body: hex::encode_upper(ctx.body),
+            qua: ctx.app_info.qua.clone(),
         };
         let resp: SignResp = self
             .client

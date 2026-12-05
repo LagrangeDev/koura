@@ -4,8 +4,8 @@ use koura_proto::service::v2::Ded3ReqBody;
 use prost::Message;
 
 use crate::{
-    common::{AppInfo, Bot, Protocol, Session, entity::Target},
-    service::{OidbServiceRequest, ServiceContext},
+    common::{Bot, Protocol, entity::Target},
+    service::{OidbServiceRequest, PacketEnv, ServiceContext, message::MessageServiceExt},
 };
 
 #[oidb_command(0xed3, 1)]
@@ -17,8 +17,8 @@ impl OidbServiceRequest for PokeReq {
     type Response = GroupPokeResp;
     const SUPPORT_PROTOCOLS: Protocol = Protocol::all();
 
-    fn encode(req: Self, _app_info: &AppInfo, _session: &Session) -> anyhow::Result<Bytes> {
-        let req = match req.0 {
+    fn encode(self, _env: &PacketEnv<'_>) -> anyhow::Result<Bytes> {
+        let req = match self.0 {
             Target::Private(uin) => Ded3ReqBody {
                 to_uin: Some(uin),
                 aio_uin: Some(uin),
@@ -33,27 +33,25 @@ impl OidbServiceRequest for PokeReq {
         Ok(req.encode_to_vec().into())
     }
 
-    fn decode(
-        _data: Bytes,
-        _app_info: &AppInfo,
-        _session: &Session,
-    ) -> anyhow::Result<Self::Response> {
+    fn decode(_data: Bytes, _env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
         Ok(GroupPokeResp)
     }
 }
 
-impl ServiceContext {
-    pub async fn send_group_poke(&self, group: i64, uin: i64) -> anyhow::Result<()> {
-        let _resp = self
-            .send_request(PokeReq(Target::Group { group, uin }))
-            .await?;
-        Ok(())
-    }
+pub(super) async fn send_group_poke(
+    ctx: &ServiceContext,
+    group: i64,
+    uin: i64,
+) -> anyhow::Result<()> {
+    let _resp = ctx
+        .send_request(PokeReq(Target::Group { group, uin }))
+        .await?;
+    Ok(())
+}
 
-    pub async fn send_friend_poke(&self, uin: i64) -> anyhow::Result<()> {
-        let _resp = self.send_request(PokeReq(Target::Private(uin))).await?;
-        Ok(())
-    }
+pub(super) async fn send_friend_poke(ctx: &ServiceContext, uin: i64) -> anyhow::Result<()> {
+    let _resp = ctx.send_request(PokeReq(Target::Private(uin))).await?;
+    Ok(())
 }
 
 impl Bot {
