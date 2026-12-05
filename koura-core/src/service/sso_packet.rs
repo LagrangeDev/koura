@@ -1,10 +1,11 @@
 use bytes::Bytes;
 use koura_proto::common::v2::{SsoReserveFields, SsoSecureInfo};
+use koura_types::{AppInfo, Protocol};
 use prost::Message;
 use thiserror::Error;
 
 use crate::{
-    common::{AppInfo, Protocol, SsoAuth},
+    SsoAuth,
     service::{EncryptType, Metadata, RequestType},
     utils::{
         binary::{Prefix, Reader, ReaderError, Writer},
@@ -175,7 +176,6 @@ impl SsoPacket {
         }
 
         let data = reserved.encode_to_vec();
-        // writer.write_u32(4);
         writer.write_bytes_with_prefix(Prefix::U32, true, data);
     }
 }

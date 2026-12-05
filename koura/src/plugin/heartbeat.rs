@@ -8,9 +8,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, warn};
 
 use crate::{
-    common::{Bot, packet::ConnState},
+    common::{Bot, ConnState},
     event::{BotOffline, BotOnline},
-    plugin::{Plugin, PluginBuilder},
+    plugin::{Plugin, PluginBuilder, SessionBotExt},
     service::{SystemServiceExt, system::sso_heartbeat::DEFAULT_SSO_HEARTBEAT_INTERVAL},
 };
 
@@ -70,8 +70,8 @@ impl HeartbeatController {
                             break;
                         }
                         warn!(err = %e, "alive heartbeat failed");
-                        if service.packet.state() == ConnState::Connected {
-                            service.packet.force_reconnect("alive heartbeat failed");
+                        if service.conn_state() == ConnState::Connected {
+                            service.force_reconnect("alive heartbeat failed");
                         }
                         break;
                     }
@@ -80,8 +80,8 @@ impl HeartbeatController {
                             break;
                         }
                         warn!("alive heartbeat timeout");
-                        if service.packet.state() == ConnState::Connected {
-                            service.packet.force_reconnect("alive heartbeat timeout");
+                        if service.conn_state() == ConnState::Connected {
+                            service.force_reconnect("alive heartbeat timeout");
                         }
                         break;
                     }
@@ -137,7 +137,7 @@ impl HeartbeatController {
                             "sso heartbeat failed"
                         );
                         if consecutive_failures >= max_failures {
-                            service.packet.force_reconnect("sso heartbeat failed");
+                            service.force_reconnect("sso heartbeat failed");
                             break;
                         }
                     }

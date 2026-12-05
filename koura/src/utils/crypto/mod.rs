@@ -1,4 +1,4 @@
 pub mod aes;
 pub mod ecdh;
 pub mod pow;
-pub mod tea;
+pub use koura_core::utils::crypto::tea;

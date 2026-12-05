@@ -1,9 +1,26 @@
 use std::{sync::Arc, time::Duration};
 
 use crate::{
+    common::Bot,
     highway::{HighwayClient, HighwayConfig, HighwayTransport, HttpHighwayTransport},
     plugin::{Plugin, PluginBuilder},
 };
+
+/// Extension trait exposing [`HighwayPlugin`]'s [`HighwayClient`] on [`Bot`].
+pub trait HighwayBotExt {
+    fn highway(&self) -> Option<&Arc<HighwayClient>>;
+}
+
+impl HighwayBotExt for Bot {
+    fn highway(&self) -> Option<&Arc<HighwayClient>> {
+        self.extensions().get::<Arc<HighwayClient>>()
+    }
+}
+
+pub(crate) fn require_bot_highway(bot: &Bot) -> anyhow::Result<&Arc<HighwayClient>> {
+    bot.highway()
+        .ok_or_else(|| anyhow::anyhow!("HighwayPlugin is not registered"))
+}
 
 /// Highway rich-media upload plugin providing `Arc<HighwayClient>` with a pluggable
 /// [`HighwayTransport`] (defaulting to [`HttpHighwayTransport`]).

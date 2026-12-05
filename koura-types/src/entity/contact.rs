@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use strum::FromRepr;
 
-use crate::utils::InternedStr;
+use crate::InternedStr;
 
 #[derive(Debug, Default, Clone, Copy, FromRepr, Serialize, Deserialize)]
 #[repr(i32)]

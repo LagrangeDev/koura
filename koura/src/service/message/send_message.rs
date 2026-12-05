@@ -6,12 +6,9 @@ use koura_proto::message::v2::{
 use prost::Message;
 
 use crate::{
-    common::{Bot, Protocol, entity::Scene},
-    message::MessageChain,
-    service::{
-        EncryptType, Metadata, PacketEnv, RequestType, ServiceContext, ServiceRequest,
-        message::MessageServiceExt,
-    },
+    common::{Protocol, entity::Scene},
+    message::{MessageChain, encode_chain},
+    service::{EncryptType, Metadata, PacketEnv, RequestType, ServiceContext, ServiceRequest},
 };
 
 #[command("MessageSvc.PbSendMsg")]
@@ -35,7 +32,7 @@ impl ServiceRequest for SendMessageReq {
     };
 
     fn encode(self, _env: &PacketEnv<'_>) -> anyhow::Result<Bytes> {
-        let elems = self.messages.encode(&self.scene)?;
+        let elems = encode_chain(self.messages, &self.scene)?;
         let msg_body = MessageBody {
             rich_text: Some(RichText {
                 elems,
@@ -122,24 +119,5 @@ pub(super) async fn send_group_message(
         Ok(seq)
     } else {
         Err(anyhow::anyhow!("{}", resp.err_msg()))
-    }
-}
-
-impl Bot {
-    pub async fn send_private_message(
-        &self,
-        uin: i64,
-        messages: MessageChain,
-    ) -> anyhow::Result<u64> {
-        let uid = self.resolve_uid_required(uin)?.to_string();
-        self.service.send_private_message(uin, uid, messages).await
-    }
-
-    pub async fn send_group_message(
-        &self,
-        group: i64,
-        messages: MessageChain,
-    ) -> anyhow::Result<u64> {
-        self.service.send_group_message(group, messages).await
     }
 }

@@ -11,6 +11,7 @@ use prost::Message;
 use crate::{
     common::{Bot, Protocol, entity::Scene},
     message::{Image, LocalImage, RichMediaExt},
+    plugin::highway::require_bot_highway,
     service::{
         OidbServiceRequest, PacketEnv, ServiceContext,
         packet::nt_v2_richmedia::{build_upload_request, gen_ext},
@@ -149,63 +150,61 @@ pub(super) async fn upload_group_image(
     .await
 }
 
-impl Bot {
-    pub async fn upload_private_image(
-        &self,
-        uin: i64,
-        mut image: LocalImage,
-    ) -> anyhow::Result<Image> {
-        let highway = self.require_highway()?;
-        let uid = self.resolve_uid_required(uin)?.to_string();
-        let upload_resp = upload_private_image(&self.service, uin, uid, &image).await?;
-        let mut stream = image
-            .stream
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("stream empty"))?;
+pub(super) async fn bot_upload_private_image(
+    bot: &Bot,
+    uin: i64,
+    mut image: LocalImage,
+) -> anyhow::Result<Image> {
+    let highway = require_bot_highway(bot)?;
+    let uid = bot.resolve_uid_required(uin)?.to_string();
+    let upload_resp = upload_private_image(bot.service(), uin, uid, &image).await?;
+    let mut stream = image
+        .stream
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("stream empty"))?;
 
-        if let Some(ext) = gen_ext(&upload_resp.upload, highway.block_size() as u32) {
-            highway
-                .upload(
-                    &self.service,
-                    1003,
-                    &mut stream,
-                    image.size,
-                    image.md5,
-                    Some(ext.encode_to_vec().into()),
-                )
-                .await?;
-        }
-
-        build_image(image, upload_resp.upload.msg_info.unwrap_or_default())
+    if let Some(ext) = gen_ext(&upload_resp.upload, highway.block_size() as u32) {
+        highway
+            .upload(
+                bot.service(),
+                1003,
+                &mut stream,
+                image.size,
+                image.md5,
+                Some(ext.encode_to_vec().into()),
+            )
+            .await?;
     }
 
-    pub async fn upload_group_image(
-        &self,
-        group: i64,
-        mut image: LocalImage,
-    ) -> anyhow::Result<Image> {
-        let highway = self.require_highway()?;
-        let upload_resp = upload_group_image(&self.service, group, &image).await?;
-        let mut stream = image
-            .stream
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("stream empty"))?;
+    build_image(image, upload_resp.upload.msg_info.unwrap_or_default())
+}
 
-        if let Some(ext) = gen_ext(&upload_resp.upload, highway.block_size() as u32) {
-            highway
-                .upload(
-                    &self.service,
-                    1004,
-                    &mut stream,
-                    image.size,
-                    image.md5,
-                    Some(ext.encode_to_vec().into()),
-                )
-                .await?;
-        }
+pub(super) async fn bot_upload_group_image(
+    bot: &Bot,
+    group: i64,
+    mut image: LocalImage,
+) -> anyhow::Result<Image> {
+    let highway = require_bot_highway(bot)?;
+    let upload_resp = upload_group_image(bot.service(), group, &image).await?;
+    let mut stream = image
+        .stream
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("stream empty"))?;
 
-        build_image(image, upload_resp.upload.msg_info.unwrap_or_default())
+    if let Some(ext) = gen_ext(&upload_resp.upload, highway.block_size() as u32) {
+        highway
+            .upload(
+                bot.service(),
+                1004,
+                &mut stream,
+                image.size,
+                image.md5,
+                Some(ext.encode_to_vec().into()),
+            )
+            .await?;
     }
+
+    build_image(image, upload_resp.upload.msg_info.unwrap_or_default())
 }
 
 fn build_image(local_image: LocalImage, msg_info: MsgInfo) -> anyhow::Result<Image> {

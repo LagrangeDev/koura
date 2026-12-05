@@ -4,8 +4,8 @@ use koura_proto::service::v2::Ded3ReqBody;
 use prost::Message;
 
 use crate::{
-    common::{Bot, Protocol, entity::Target},
-    service::{OidbServiceRequest, PacketEnv, ServiceContext, message::MessageServiceExt},
+    common::{Protocol, entity::Target},
+    service::{OidbServiceRequest, PacketEnv, ServiceContext},
 };
 
 #[oidb_command(0xed3, 1)]
@@ -52,16 +52,4 @@ pub(super) async fn send_group_poke(
 pub(super) async fn send_friend_poke(ctx: &ServiceContext, uin: i64) -> anyhow::Result<()> {
     let _resp = ctx.send_request(PokeReq(Target::Private(uin))).await?;
     Ok(())
-}
-
-impl Bot {
-    /// 戳一戳群友
-    pub async fn send_group_poke(&self, group: i64, uin: i64) -> anyhow::Result<()> {
-        self.service.send_group_poke(group, uin).await
-    }
-
-    /// 戳一戳好友
-    pub async fn send_friend_poke(&self, uin: i64) -> anyhow::Result<()> {
-        self.service.send_friend_poke(uin).await
-    }
 }

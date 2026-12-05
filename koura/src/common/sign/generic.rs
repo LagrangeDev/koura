@@ -1,10 +1,11 @@
 use ahash::AHashSet;
 use anyhow::Context;
 use async_trait::async_trait;
+use koura_core::sign::DEFAULT_PC_CMD_LIST;
 use koura_proto::common::v2::SsoSecureInfo;
 use serde::{Deserialize, Serialize};
 
-use super::{DEFAULT_PC_CMD_LIST, Sign, SignContext};
+use super::{Sign, SignContext};
 
 #[derive(Debug)]
 pub struct GenericSign {

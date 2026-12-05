@@ -8,6 +8,7 @@ use prost::Message;
 use crate::{
     common::{Bot, Protocol, entity::Scene},
     message::{LocalVoice, RichMediaExt, Voice},
+    plugin::highway::require_bot_highway,
     service::{
         OidbServiceRequest, PacketEnv, ServiceContext,
         packet::nt_v2_richmedia::{build_upload_request, gen_ext},
@@ -138,65 +139,61 @@ pub(super) async fn upload_group_voice(
     .await
 }
 
-impl Bot {
-    /// 上传私聊语音
-    pub async fn upload_private_voice(
-        &self,
-        uin: i64,
-        mut voice: LocalVoice,
-    ) -> anyhow::Result<Voice> {
-        let highway = self.require_highway()?;
-        let uid = self.resolve_uid_required(uin)?.to_string();
-        let upload_resp = upload_private_voice(&self.service, uin, uid, &voice).await?;
-        let mut stream = voice
-            .stream
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("stream empty"))?;
+pub(super) async fn bot_upload_private_voice(
+    bot: &Bot,
+    uin: i64,
+    mut voice: LocalVoice,
+) -> anyhow::Result<Voice> {
+    let highway = require_bot_highway(bot)?;
+    let uid = bot.resolve_uid_required(uin)?.to_string();
+    let upload_resp = upload_private_voice(bot.service(), uin, uid, &voice).await?;
+    let mut stream = voice
+        .stream
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("stream empty"))?;
 
-        if let Some(ext) = gen_ext(&upload_resp.upload, highway.block_size() as u32) {
-            highway
-                .upload(
-                    &self.service,
-                    1007,
-                    &mut stream,
-                    voice.size,
-                    voice.md5,
-                    Some(ext.encode_to_vec().into()),
-                )
-                .await?;
-        }
-
-        Ok(build_voice(voice, upload_resp.upload.msg_info.unwrap_or_default()))
+    if let Some(ext) = gen_ext(&upload_resp.upload, highway.block_size() as u32) {
+        highway
+            .upload(
+                bot.service(),
+                1007,
+                &mut stream,
+                voice.size,
+                voice.md5,
+                Some(ext.encode_to_vec().into()),
+            )
+            .await?;
     }
 
-    /// 上传群聊语音
-    pub async fn upload_group_voice(
-        &self,
-        group: i64,
-        mut voice: LocalVoice,
-    ) -> anyhow::Result<Voice> {
-        let highway = self.require_highway()?;
-        let upload_resp = upload_group_voice(&self.service, group, &voice).await?;
-        let mut stream = voice
-            .stream
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("stream empty"))?;
+    Ok(build_voice(voice, upload_resp.upload.msg_info.unwrap_or_default()))
+}
 
-        if let Some(ext) = gen_ext(&upload_resp.upload, highway.block_size() as u32) {
-            highway
-                .upload(
-                    &self.service,
-                    1008,
-                    &mut stream,
-                    voice.size,
-                    voice.md5,
-                    Some(ext.encode_to_vec().into()),
-                )
-                .await?;
-        }
+pub(super) async fn bot_upload_group_voice(
+    bot: &Bot,
+    group: i64,
+    mut voice: LocalVoice,
+) -> anyhow::Result<Voice> {
+    let highway = require_bot_highway(bot)?;
+    let upload_resp = upload_group_voice(bot.service(), group, &voice).await?;
+    let mut stream = voice
+        .stream
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("stream empty"))?;
 
-        Ok(build_voice(voice, upload_resp.upload.msg_info.unwrap_or_default()))
+    if let Some(ext) = gen_ext(&upload_resp.upload, highway.block_size() as u32) {
+        highway
+            .upload(
+                bot.service(),
+                1008,
+                &mut stream,
+                voice.size,
+                voice.md5,
+                Some(ext.encode_to_vec().into()),
+            )
+            .await?;
     }
+
+    Ok(build_voice(voice, upload_resp.upload.msg_info.unwrap_or_default()))
 }
 
 fn build_voice(voice: LocalVoice, msg_info: MsgInfo) -> Voice {

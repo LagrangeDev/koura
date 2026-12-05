@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["koura", "koura-macros", "koura-media", "koura-proto"]
+members = ["koura", "koura-core", "koura-macros", "koura-media", "koura-proto", "koura-types"]
 
 [workspace.package]
 edition = "2024"
@@ -8,19 +8,30 @@ edition = "2024"
 [workspace.dependencies]
 ahash = "0.8.12"
 anyhow = "1.0.100"
+arc-swap = "1.8.0"
 async-trait = "0.1.89"
+bitflags = "2.10.0"
+byteorder = "1.5.0"
 bytes = "1.11.0"
+derive_more = "2.1.1"
+flate2 = "1.1.5"
 futures-util = "0.3.34"
 hex = "0.4.3"
+internment = "0.8.6"
 jiff = "0.2.37"
+opentelemetry = "0.31.0"
 prost = "0.14.1"
+rand = "0.10.0"
 reqwest = "0.13.2"
 serde = "1.0.228"
+socket2 = "0.6"
+strum = "0.28.0"
 thiserror = "2.0.17"
 tokio = "1.48.0"
 tokio-util = "0.7.17"
 tracing = "0.1.44"
-koura = { version = "0.1.0", path = "koura" }
+koura-core = { version = "0.1.0", path = "koura-core" }
 koura-macros = { version = "0.1.0", path = "koura-macros" }
 koura-media = { version = "0.1.0", path = "koura-media" }
 koura-proto = { version = "0.1.0", path = "koura-proto" }
+koura-types = { version = "0.1.0", path = "koura-types" }

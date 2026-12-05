@@ -9,10 +9,10 @@ use prost::Message;
 
 use crate::{
     common::{
-        Bot, Protocol,
+        Protocol,
         entity::{GroupMember, GroupPermission},
     },
-    service::{OidbServiceRequest, PacketEnv, ServiceContext, system::SystemServiceExt},
+    service::{OidbServiceRequest, PacketEnv, ServiceContext},
     utils::InternedStr,
 };
 
@@ -109,11 +109,4 @@ pub(super) async fn fetch_members(
         }
     }
     Ok(members)
-}
-
-impl Bot {
-    /// 获取群成员列表
-    pub async fn fetch_members(&self, group: i64) -> anyhow::Result<Vec<GroupMember>> {
-        self.service.fetch_members(group).await
-    }
 }

@@ -1,0 +1,29 @@
+[package]
+name = "koura-core"
+version = "0.1.0"
+edition.workspace = true
+
+[features]
+opentelemetry = ["dep:opentelemetry"]
+
+[dependencies]
+ahash = { workspace = true, features = ["serde"] }
+anyhow = { workspace = true }
+arc-swap = { workspace = true, features = ["serde"] }
+async-trait = { workspace = true }
+byteorder = { workspace = true }
+bytes = { workspace = true, features = ["serde"] }
+flate2 = { workspace = true }
+futures-util = { workspace = true, features = ["sink"] }
+hex = { workspace = true }
+koura-proto = { workspace = true }
+koura-types = { workspace = true }
+opentelemetry = { workspace = true, optional = true }
+prost = { workspace = true }
+rand = { workspace = true }
+socket2 = { workspace = true }
+strum = { workspace = true, features = ["derive"] }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
+tokio-util = { workspace = true, features = ["full"] }
+tracing = { workspace = true }

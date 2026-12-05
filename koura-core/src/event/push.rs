@@ -6,13 +6,14 @@ use std::{
 
 use ahash::AHashMap;
 use anyhow::Context as _;
+use koura_types::Event;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, trace};
 
 use crate::{
-    common::{Bot, Extensions},
-    event::{Event, EventBus},
-    service::{PacketEnv, packet::sso_packet::SsoPacket},
+    Bot, Extensions,
+    event::EventBus,
+    service::{PacketEnv, SsoPacket},
 };
 
 /// Context passed to a downlink `PushHandler` when a server push packet arrives.

@@ -7,11 +7,11 @@ use std::{
 };
 
 use ahash::AHashMap;
+use koura_types::Event;
 use tokio_util::task::TaskTracker;
 use tracing::error;
 
-use super::Event;
-use crate::common::Bot;
+use crate::Bot;
 
 type BoxedFut = Pin<Box<dyn Future<Output = ()> + Send>>;
 type HandlerFn<E> = Arc<dyn Fn(Arc<Bot>, E) -> BoxedFut + Send + Sync>;

@@ -3,13 +3,14 @@ use std::{
     sync::{Arc, OnceLock, Weak},
 };
 
+use koura_types::Event;
 use tokio_util::task::TaskTracker;
 use tracing::trace;
 
 use crate::{
-    common::{Bot, Extensions},
-    event::{Event, EventBus, PushContext, PushRouter},
-    service::{PacketEnv, packet::sso_packet::SsoPacket},
+    Bot, Extensions,
+    event::{EventBus, PushContext, PushRouter},
+    service::{PacketEnv, SsoPacket},
 };
 
 pub struct EventContext {

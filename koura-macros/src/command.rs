@@ -2,22 +2,57 @@ use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
 use syn::{
-    Item, ItemStruct, LitInt, LitStr, Token,
+    Item, ItemStruct, LitInt, LitStr, Path, Token,
     parse::{Parse, ParseStream},
 };
+
+use crate::path::resolve_crate_path;
 
 mod kw {
     syn::custom_keyword!(reserved);
 }
 
-pub(crate) fn expand_command(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream2> {
-    let cmd_lit: LitStr = syn::parse(attr)?;
-    let input_struct: Item = syn::parse(item)?;
-    expand_command_tokens(&input_struct, &cmd_lit)
+struct CommandArgs {
+    command: LitStr,
+    crate_path: Option<Path>,
 }
 
-fn expand_command_tokens(input_item: &Item, cmd_lit: &LitStr) -> syn::Result<TokenStream2> {
-    let command_impl = expand_command_impl(input_item, cmd_lit)?;
+impl Parse for CommandArgs {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let command: LitStr = input.parse()?;
+        let mut crate_path = None;
+        while !input.is_empty() {
+            let _ = input.parse::<Token![,]>()?;
+            if input.is_empty() {
+                break;
+            }
+            let _ = input.parse::<Token![crate]>()?;
+            let _ = input.parse::<Token![=]>()?;
+            let path: Path = input.parse()?;
+            if crate_path.replace(path).is_some() {
+                return Err(input.error("duplicate `crate` argument"));
+            }
+        }
+        Ok(Self {
+            command,
+            crate_path,
+        })
+    }
+}
+
+pub(crate) fn expand_command(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream2> {
+    let args: CommandArgs = syn::parse(attr)?;
+    let input_item: Item = syn::parse(item)?;
+    let krate = resolve_crate_path(args.crate_path.as_ref());
+    expand_command_tokens(&input_item, &args.command, &krate)
+}
+
+fn expand_command_tokens(
+    input_item: &Item,
+    cmd_lit: &LitStr,
+    krate: &TokenStream2,
+) -> syn::Result<TokenStream2> {
+    let command_impl = expand_command_impl(input_item, cmd_lit, krate)?;
 
     let expand = quote! {
         #input_item
@@ -31,6 +66,7 @@ struct OidbCommandArgs {
     command: u32,
     sub_command: u32,
     reserved: Option<u32>,
+    crate_path: Option<Path>,
 }
 
 impl Parse for OidbCommandArgs {
@@ -38,19 +74,38 @@ impl Parse for OidbCommandArgs {
         let command_lit: LitInt = input.parse()?;
         let _ = input.parse::<Token![,]>()?;
         let sub_command_lit: LitInt = input.parse()?;
-        let reserved = if input.is_empty() {
-            None
-        } else {
+        let mut reserved = None;
+        let mut crate_path = None;
+
+        while !input.is_empty() {
             let _ = input.parse::<Token![,]>()?;
-            let _ = input.parse::<kw::reserved>()?;
-            let _ = input.parse::<Token![=]>()?;
-            let value: LitInt = input.parse()?;
-            Some(value.base10_parse()?)
-        };
+            if input.is_empty() {
+                break;
+            }
+            if input.peek(kw::reserved) {
+                let _ = input.parse::<kw::reserved>()?;
+                let _ = input.parse::<Token![=]>()?;
+                let value: LitInt = input.parse()?;
+                if reserved.replace(value.base10_parse()?).is_some() {
+                    return Err(input.error("duplicate `reserved` argument"));
+                }
+            } else if input.peek(Token![crate]) {
+                let _ = input.parse::<Token![crate]>()?;
+                let _ = input.parse::<Token![=]>()?;
+                let path: Path = input.parse()?;
+                if crate_path.replace(path).is_some() {
+                    return Err(input.error("duplicate `crate` argument"));
+                }
+            } else {
+                return Err(input.error("expected `reserved = ...` or `crate = ...`"));
+            }
+        }
+
         Ok(Self {
             command: command_lit.base10_parse()?,
             sub_command: sub_command_lit.base10_parse()?,
             reserved,
+            crate_path,
         })
     }
 }
@@ -61,12 +116,14 @@ pub(crate) fn expand_oidb_command(
 ) -> syn::Result<TokenStream2> {
     let oidb_command_args: OidbCommandArgs = syn::parse(attr)?;
     let input_struct: ItemStruct = syn::parse(item)?;
-    expand_oidb_command_tokens(&input_struct, &oidb_command_args)
+    let krate = resolve_crate_path(oidb_command_args.crate_path.as_ref());
+    expand_oidb_command_tokens(&input_struct, &oidb_command_args, &krate)
 }
 
 fn expand_oidb_command_tokens(
     input_struct: &ItemStruct,
     oidb_command_args: &OidbCommandArgs,
+    krate: &TokenStream2,
 ) -> syn::Result<TokenStream2> {
     let command = format!(
         "OidbSvcTrpcTcp.{:#x}_{}",
@@ -83,14 +140,14 @@ fn expand_oidb_command_tokens(
         None => quote! {},
     };
 
-    let command_impl = expand_command_impl(&Item::Struct(input_struct.clone()), &cmd_lit)?;
+    let command_impl = expand_command_impl(&Item::Struct(input_struct.clone()), &cmd_lit, krate)?;
 
     let expand = quote! {
         #input_struct
 
         #command_impl
 
-        impl #impl_generics crate::service::OidbCommandMarker for #struct_name #ty_generics #where_clause {
+        impl #impl_generics #krate::service::OidbCommandMarker for #struct_name #ty_generics #where_clause {
             const COMMAND: u32 = #command_val;
             const SERVICE: u32 = #sub_command_val;
             #reserved_impl
@@ -99,7 +156,11 @@ fn expand_oidb_command_tokens(
     Ok(expand)
 }
 
-fn expand_command_impl(input_item: &Item, cmd_lit: &LitStr) -> syn::Result<TokenStream2> {
+fn expand_command_impl(
+    input_item: &Item,
+    cmd_lit: &LitStr,
+    krate: &TokenStream2,
+) -> syn::Result<TokenStream2> {
     let (name, generics) = match input_item {
         Item::Struct(item) => (&item.ident, &item.generics),
         Item::Enum(item) => (&item.ident, &item.generics),
@@ -113,7 +174,7 @@ fn expand_command_impl(input_item: &Item, cmd_lit: &LitStr) -> syn::Result<Token
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
 
     let expand = quote! {
-        impl #impl_generics crate::utils::marker::CommandMarker
+        impl #impl_generics #krate::service::CommandMarker
             for #name #ty_generics #where_clause {
             const COMMAND: &'static str = #cmd_lit;
         }
@@ -127,8 +188,10 @@ mod tests {
     use syn::{Item, ItemStruct, LitStr, parse_quote, parse2};
 
     use super::{
-        OidbCommandArgs, expand_command_impl, expand_command_tokens, expand_oidb_command_tokens,
+        CommandArgs, OidbCommandArgs, expand_command_impl, expand_command_tokens,
+        expand_oidb_command_tokens,
     };
+    use crate::path::resolve_crate_path;
 
     #[test]
     fn command_impl_preserves_generics_and_where_clause() {
@@ -141,13 +204,14 @@ mod tests {
             }
         };
         let cmd_lit: LitStr = parse_quote!("MessageSvc.PbGetMsg");
+        let krate = quote!(::koura_core);
 
-        let expanded = expand_command_impl(&input_struct, &cmd_lit)
+        let expanded = expand_command_impl(&input_struct, &cmd_lit, &krate)
             .unwrap()
             .to_string();
         assert!(
             expanded.contains(
-                "impl < T > crate :: utils :: marker :: CommandMarker for FetchEvent < T >"
+                "impl < T > :: koura_core :: service :: CommandMarker for FetchEvent < T >"
             )
         );
         assert!(expanded.contains("where T : Clone"));
@@ -155,17 +219,18 @@ mod tests {
     }
 
     #[test]
-    fn command_tokens_include_original_struct_and_marker_impl() {
+    fn command_tokens_support_crate_override() {
         let input_struct: Item = parse_quote! {
             pub struct GetMsg;
         };
-        let cmd_lit: LitStr = parse_quote!("MessageSvc.GetMsg");
+        let args: CommandArgs = parse2(quote!("MessageSvc.GetMsg", crate = my_core)).unwrap();
+        let krate = resolve_crate_path(args.crate_path.as_ref());
 
-        let expanded = expand_command_tokens(&input_struct, &cmd_lit)
+        let expanded = expand_command_tokens(&input_struct, &args.command, &krate)
             .unwrap()
             .to_string();
         assert!(expanded.contains("pub struct GetMsg ;"));
-        assert!(expanded.contains("crate :: utils :: marker :: CommandMarker"));
+        assert!(expanded.contains("my_core :: service :: CommandMarker"));
         assert!(expanded.contains("MessageSvc.GetMsg"));
     }
 
@@ -175,14 +240,17 @@ mod tests {
         assert_eq!(args.command, 4660);
         assert_eq!(args.sub_command, 1);
         assert_eq!(args.reserved, None);
+        assert!(args.crate_path.is_none());
     }
 
     #[test]
-    fn oidb_command_args_parse_reserved() {
-        let args: OidbCommandArgs = parse2(quote!(0x1234, 1, reserved = 2)).unwrap();
+    fn oidb_command_args_parse_reserved_and_crate_override() {
+        let args: OidbCommandArgs =
+            parse2(quote!(0x1234, 1, reserved = 2, crate = custom::core)).unwrap();
         assert_eq!(args.command, 4660);
         assert_eq!(args.sub_command, 1);
         assert_eq!(args.reserved, Some(2));
+        assert!(args.crate_path.is_some());
     }
 
     #[test]
@@ -190,13 +258,15 @@ mod tests {
         let input_struct: ItemStruct = parse_quote! {
             pub struct OidbFetch;
         };
-        let args: OidbCommandArgs = parse2(quote!(4660, 7)).unwrap();
+        let args: OidbCommandArgs = parse2(quote!(4660, 7, crate = my_koura)).unwrap();
+        let krate = resolve_crate_path(args.crate_path.as_ref());
 
-        let expanded = expand_oidb_command_tokens(&input_struct, &args)
+        let expanded = expand_oidb_command_tokens(&input_struct, &args, &krate)
             .unwrap()
             .to_string();
         assert!(expanded.contains("OidbSvcTrpcTcp.0x1234_7"));
-        assert!(expanded.contains("crate :: service :: OidbCommandMarker"));
+        assert!(expanded.contains("my_koura :: service :: CommandMarker"));
+        assert!(expanded.contains("my_koura :: service :: OidbCommandMarker"));
         assert!(expanded.contains("const COMMAND : u32 = 4660"));
         assert!(expanded.contains("const SERVICE : u32 = 7"));
         assert!(!expanded.contains("const RESERVED"));
@@ -208,8 +278,9 @@ mod tests {
             pub struct OidbFetch;
         };
         let args: OidbCommandArgs = parse2(quote!(4660, 7, reserved = 1)).unwrap();
+        let krate = quote!(crate);
 
-        let expanded = expand_oidb_command_tokens(&input_struct, &args)
+        let expanded = expand_oidb_command_tokens(&input_struct, &args, &krate)
             .unwrap()
             .to_string();
         assert!(expanded.contains("const RESERVED : u32 = 1"));

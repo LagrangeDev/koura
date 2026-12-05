@@ -4,8 +4,8 @@ use koura_proto::service::v2::SetGroupReactionRequest;
 use prost::Message;
 
 use crate::{
-    common::{Bot, Protocol},
-    service::{OidbServiceRequest, PacketEnv, ServiceContext, system::SystemServiceExt},
+    common::Protocol,
+    service::{OidbServiceRequest, PacketEnv, ServiceContext},
 };
 
 #[oidb_command(0x9082, 1)]
@@ -123,28 +123,4 @@ pub(super) async fn remove_group_reaction(
         }))
         .await?;
     Ok(())
-}
-
-impl Bot {
-    /// 添加群消息回应
-    pub async fn add_group_reaction(
-        &self,
-        group: i64,
-        seq: u64,
-        reaction: Reaction,
-    ) -> anyhow::Result<()> {
-        self.service.add_group_reaction(group, seq, reaction).await
-    }
-
-    /// 移除群消息回应
-    pub async fn remove_group_reaction(
-        &self,
-        group: i64,
-        seq: u64,
-        reaction: Reaction,
-    ) -> anyhow::Result<()> {
-        self.service
-            .remove_group_reaction(group, seq, reaction)
-            .await
-    }
 }

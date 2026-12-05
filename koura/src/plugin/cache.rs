@@ -1,21 +1,10 @@
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 
 use crate::{
-    common::Cache,
-    plugin::{Plugin, PluginBuilder},
+    common::{Bot, Cache, FriendCache, GroupCache},
+    plugin::{Plugin, PluginBuilder, UidResolver},
     utils::InternedStr,
 };
-
-/// Resolves between QQ `uin` and NT `uid` without coupling callers to a specific cache backend.
-pub trait UidResolver: Send + Sync + 'static {
-    fn resolve_uid(&self, uin: i64) -> Option<InternedStr>;
-    fn resolve_uin(&self, uid: &str) -> Option<i64>;
-
-    fn resolve_uid_required(&self, uin: i64) -> anyhow::Result<InternedStr> {
-        self.resolve_uid(uin)
-            .ok_or_else(|| anyhow::anyhow!("not found uid for {uin}"))
-    }
-}
 
 impl UidResolver for Cache {
     fn resolve_uid(&self, uin: i64) -> Option<InternedStr> {
@@ -24,6 +13,58 @@ impl UidResolver for Cache {
 
     fn resolve_uin(&self, uid: &str) -> Option<i64> {
         self.friends().get_uin(uid)
+    }
+}
+
+/// Extension trait exposing [`CachePlugin`] queries and refresh actions on [`Bot`].
+pub trait CacheBotExt {
+    fn cache(&self) -> Option<&Arc<Cache>>;
+    fn friends(&self) -> Arc<FriendCache>;
+    fn groups(&self) -> Arc<GroupCache>;
+    fn refresh_friends(&self) -> impl Future<Output = anyhow::Result<(usize, usize)>> + Send;
+    fn refresh_group_info(&self) -> impl Future<Output = anyhow::Result<usize>> + Send;
+    fn refresh_group_members(
+        &self,
+        group: i64,
+    ) -> impl Future<Output = anyhow::Result<usize>> + Send;
+}
+
+impl CacheBotExt for Bot {
+    fn cache(&self) -> Option<&Arc<Cache>> {
+        self.extensions().get::<Arc<Cache>>()
+    }
+
+    fn friends(&self) -> Arc<FriendCache> {
+        self.cache()
+            .map(|c| c.friends())
+            .unwrap_or_else(|| Arc::new(FriendCache::default()))
+    }
+
+    fn groups(&self) -> Arc<GroupCache> {
+        self.cache()
+            .map(|c| c.groups())
+            .unwrap_or_else(|| Arc::new(GroupCache::default()))
+    }
+
+    async fn refresh_friends(&self) -> anyhow::Result<(usize, usize)> {
+        let cache = self
+            .cache()
+            .ok_or_else(|| anyhow::anyhow!("CachePlugin is not registered"))?;
+        cache.refresh_friends(self.service()).await
+    }
+
+    async fn refresh_group_info(&self) -> anyhow::Result<usize> {
+        let cache = self
+            .cache()
+            .ok_or_else(|| anyhow::anyhow!("CachePlugin is not registered"))?;
+        cache.refresh_group_info(self.service()).await
+    }
+
+    async fn refresh_group_members(&self, group: i64) -> anyhow::Result<usize> {
+        let cache = self
+            .cache()
+            .ok_or_else(|| anyhow::anyhow!("CachePlugin is not registered"))?;
+        cache.refresh_group_members(self.service(), group).await
     }
 }
 

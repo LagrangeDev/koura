@@ -7,8 +7,8 @@ use koura_proto::service::v2::{
 use prost::Message;
 
 use crate::{
-    common::{Bot, Protocol, entity::Group},
-    service::{OidbServiceRequest, PacketEnv, ServiceContext, system::SystemServiceExt},
+    common::{Protocol, entity::Group},
+    service::{OidbServiceRequest, PacketEnv, ServiceContext},
 };
 
 #[oidb_command(0xfe5, 2)]
@@ -105,11 +105,4 @@ impl OidbServiceRequest for FetchGroupReq {
 pub(super) async fn fetch_groups(ctx: &ServiceContext) -> anyhow::Result<Vec<Group>> {
     let resp = ctx.send_request(FetchGroupReq).await?;
     Ok(resp.groups)
-}
-
-impl Bot {
-    /// 获取群列表
-    pub async fn fetch_groups(&self) -> anyhow::Result<Vec<Group>> {
-        self.service.fetch_groups().await
-    }
 }

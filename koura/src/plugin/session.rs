@@ -10,13 +10,10 @@ use prost::Message;
 use tracing::{error, info, warn};
 
 use crate::{
-    common::{
-        Bot, Session,
-        packet::{ConnState, DisconnectReason},
-    },
+    common::{Bot, ConnState, DisconnectReason, Session},
     event::{BotOffline, KickEvent, OfflineReason, SessionExpired},
     plugin::{Plugin, PluginBuilder, PluginValidateContext},
-    service::login::RegisterError,
+    service::login::{RegisterError, try_online},
 };
 
 pub const KICK_NT_COMMAND: &str = "trpc.qq_new_tech.status_svc.StatusService.KickNT";
@@ -37,6 +34,68 @@ impl SessionMetrics {
         let meter = global::meter_with_scope(scope);
         let online = meter.u64_gauge("online").build();
         Self { online }
+    }
+}
+
+/// Extension trait exposing [`SessionPlugin`] state on [`Bot`].
+pub trait SessionBotExt {
+    fn session(&self) -> Option<&Arc<Session>>;
+    fn session_manager(&self) -> Option<&Arc<SessionManager>>;
+    fn is_online(&self) -> bool;
+    fn set_online(
+        &self,
+        online: bool,
+        #[cfg(feature = "opentelemetry")] reason: Option<String>,
+    );
+    fn can_fast_login(&self) -> bool;
+}
+
+impl SessionBotExt for Bot {
+    fn session(&self) -> Option<&Arc<Session>> {
+        self.extensions().get::<Arc<Session>>()
+    }
+
+    fn session_manager(&self) -> Option<&Arc<SessionManager>> {
+        self.extensions().get::<Arc<SessionManager>>()
+    }
+
+    fn is_online(&self) -> bool {
+        self.session_manager()
+            .is_some_and(|manager| manager.is_online())
+    }
+
+    fn set_online(
+        &self,
+        online: bool,
+        #[cfg(feature = "opentelemetry")] reason: Option<String>,
+    ) {
+        if let Some(manager) = self.session_manager() {
+            manager.set_online(
+                online,
+                #[cfg(feature = "opentelemetry")]
+                reason,
+            );
+        }
+    }
+
+    fn can_fast_login(&self) -> bool {
+        if let Some(manager) = self.session_manager() {
+            manager.can_fast_login()
+        } else {
+            let auth = self.service().sso_auth();
+            !auth.a2.is_empty() && !auth.d2.is_empty()
+        }
+    }
+}
+
+pub(crate) fn require_bot_session(bot: &Bot) -> anyhow::Result<&Arc<Session>> {
+    bot.session()
+        .ok_or_else(|| anyhow::anyhow!("SessionPlugin is not registered"))
+}
+
+pub(crate) fn set_bot_desired_online(bot: &Bot, desired: bool) {
+    if let Some(manager) = bot.session_manager() {
+        manager.set_desired_online(desired);
     }
 }
 
@@ -107,8 +166,7 @@ impl SessionManager {
     pub(crate) fn handle_kick(&self, bot: &Bot, title: String, message: String) {
         warn!(title = %title, message = %message, "bot kicked by server");
         self.set_desired_online(false);
-        bot.service().packet.trigger_shutdown();
-        bot.cancel_shutdown();
+        bot.request_shutdown();
 
         if self.online.swap(false, Ordering::SeqCst) {
             self.online_epoch.fetch_add(1, Ordering::SeqCst);
@@ -156,7 +214,7 @@ impl SessionManager {
             return;
         }
 
-        match bot.try_online().await {
+        match try_online(bot).await {
             Ok(()) => {
                 info!(generation, "bot restored online after reconnect");
             }
@@ -168,10 +226,9 @@ impl SessionManager {
                 );
                 if self.desired_online()
                     && !bot.is_shutting_down()
-                    && bot.service().packet.state() == ConnState::Connected
+                    && bot.service().conn_state() == ConnState::Connected
                 {
                     bot.service()
-                        .packet
                         .force_reconnect("restore_online transport error");
                 }
             }

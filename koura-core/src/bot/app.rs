@@ -1,12 +1,10 @@
 use std::{fmt::Debug, future::Future, sync::Arc};
 
-use crate::{
-    common::Bot,
-    event::{
-        BotOffline, BotOnline, Event, EventBus, GroupMessageEvent, PrivateMessageEvent,
-        SessionExpired, SessionUpdated,
-    },
+use koura_types::{
+    BotOffline, BotOnline, Event, GroupMessageEvent, PrivateMessageEvent, SessionExpired,
 };
+
+use crate::{Bot, EventBus};
 
 #[derive(Clone)]
 pub struct Context<S = ()> {
@@ -16,6 +14,10 @@ pub struct Context<S = ()> {
 
 impl<S> Context<S> {
     pub fn bot(&self) -> &Bot {
+        &self.bot
+    }
+
+    pub fn bot_arc(&self) -> &Arc<Bot> {
         &self.bot
     }
 
@@ -86,15 +88,6 @@ impl<S: Send + Sync + 'static> App<S> {
         self.on::<PrivateMessageEvent, F, Fut, Err>(f)
     }
 
-    pub fn on_session_updated<F, Fut, Err>(self, f: F) -> Self
-    where
-        F: Fn(Context<S>, SessionUpdated) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<(), Err>> + Send + 'static,
-        Err: Debug,
-    {
-        self.on::<SessionUpdated, F, Fut, Err>(f)
-    }
-
     pub fn on_session_expired<F, Fut, Err>(self, f: F) -> Self
     where
         F: Fn(Context<S>, SessionExpired) -> Fut + Send + Sync + 'static,
@@ -122,7 +115,7 @@ impl<S: Send + Sync + 'static> App<S> {
         self.on::<BotOffline, F, Fut, Err>(f)
     }
 
-    pub(crate) fn into_event_bus(self) -> EventBus {
+    pub fn into_event_bus(self) -> EventBus {
         self.bus
     }
 }

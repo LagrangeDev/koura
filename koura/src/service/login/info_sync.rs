@@ -11,6 +11,7 @@ use prost::Message;
 use crate::{
     common::{Bot, Protocol},
     event::BotOnline,
+    plugin::{SessionBotExt, session::set_bot_desired_online},
     service::{
         EncryptType, Metadata, PacketEnv, RequestType, ServiceContext, ServiceRequest,
         login::require_session,
@@ -107,41 +108,39 @@ pub(super) async fn register(ctx: &ServiceContext) -> anyhow::Result<InfoSyncRes
     ctx.send_request(InfoSyncReq { device_name }).await
 }
 
-impl Bot {
-    pub(crate) async fn try_online(&self) -> Result<(), RegisterError> {
-        let resp = register(&self.service)
-            .await
-            .map_err(RegisterError::Transport)?;
+pub(crate) async fn try_online(bot: &Bot) -> Result<(), RegisterError> {
+    let resp = register(bot.service())
+        .await
+        .map_err(RegisterError::Transport)?;
 
-        if resp.message == "register success" {
-            if self.is_shutting_down() {
-                return Err(RegisterError::Rejected(
-                    "bot shutdown during register".to_string(),
-                ));
-            }
-            self.set_online(
-                true,
-                #[cfg(feature = "opentelemetry")]
-                Some(resp.message),
-            );
-            self.emit(BotOnline);
-            Ok(())
-        } else {
-            Err(RegisterError::Rejected(resp.message))
+    if resp.message == "register success" {
+        if bot.is_shutting_down() {
+            return Err(RegisterError::Rejected(
+                "bot shutdown during register".to_string(),
+            ));
         }
+        bot.set_online(
+            true,
+            #[cfg(feature = "opentelemetry")]
+            Some(resp.message),
+        );
+        bot.emit(BotOnline);
+        Ok(())
+    } else {
+        Err(RegisterError::Rejected(resp.message))
     }
+}
 
-    pub async fn online(&self) -> anyhow::Result<()> {
-        match self.try_online().await {
-            Ok(()) => {
-                self.set_desired_online(true);
-                Ok(())
-            }
-            Err(RegisterError::Transport(err)) => Err(err),
-            Err(RegisterError::Rejected(msg)) => {
-                self.set_desired_online(false);
-                Err(anyhow::anyhow!("online failed: {msg}"))
-            }
+pub(super) async fn bot_online(bot: &Bot) -> anyhow::Result<()> {
+    match try_online(bot).await {
+        Ok(()) => {
+            set_bot_desired_online(bot, true);
+            Ok(())
+        }
+        Err(RegisterError::Transport(err)) => Err(err),
+        Err(RegisterError::Rejected(msg)) => {
+            set_bot_desired_online(bot, false);
+            Err(anyhow::anyhow!("online failed: {msg}"))
         }
     }
 }

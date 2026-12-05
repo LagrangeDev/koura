@@ -6,10 +6,10 @@ use tokio_util::codec::{Decoder, Encoder};
 pub(crate) const MAX_FRAME: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub(crate) struct Packet(pub(crate) Bytes);
+pub struct Packet(pub Bytes);
 
 #[derive(Debug, Default)]
-pub(crate) struct LengthCodec;
+pub struct LengthCodec;
 
 impl Encoder<Packet> for LengthCodec {
     type Error = io::Error;

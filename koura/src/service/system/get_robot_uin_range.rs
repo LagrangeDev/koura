@@ -4,8 +4,8 @@ use koura_proto::service::v2::{RobotUinRangeReq, RobotUinRangeResp};
 use prost::Message;
 
 use crate::{
-    common::{Bot, Protocol},
-    service::{OidbServiceRequest, PacketEnv, ServiceContext, system::SystemServiceExt},
+    common::Protocol,
+    service::{OidbServiceRequest, PacketEnv, ServiceContext},
 };
 
 #[oidb_command(0x496, 0, reserved = 1)]
@@ -52,10 +52,4 @@ pub(super) async fn get_robot_uin_range(
 ) -> anyhow::Result<Vec<(i64, i64)>> {
     let resp = ctx.send_request(GetRobotUinRangeReq).await?;
     Ok(resp.ranges)
-}
-
-impl Bot {
-    pub async fn get_robot_uin_range(&self) -> anyhow::Result<Vec<(i64, i64)>> {
-        self.service.get_robot_uin_range().await
-    }
 }

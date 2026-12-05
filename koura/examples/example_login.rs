@@ -2,9 +2,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use koura::{
-    common::{App, AppInfo, Bot, Context, GenericSign, Protocol, Session, Sig, WtLoginSdkInfo},
-    event::{GroupMessageEvent, PrivateMessageEvent, SessionUpdated},
     message::{Element, LocalImage, LocalVoice, MessageChain},
+    prelude::*,
     service::{login::QrcodeState, system::Reaction},
 };
 #[cfg(feature = "opentelemetry")]
@@ -259,7 +258,7 @@ async fn main() -> anyhow::Result<()> {
         .on_private_message(on_private_message);
 
     let bot = Bot::builder(app_info)
-        .session(session)
+        .plugins(StandardPlugins::new().session(session))
         .sign_provider(Box::new(GenericSign::new(
             std::env::var("KOURA_SIGN_URL")?,
             "",
@@ -299,6 +298,7 @@ async fn main() -> anyhow::Result<()> {
     bot.refresh_friends().await?;
 
     tokio::signal::ctrl_c().await?;
+    bot.shutdown().await;
     #[cfg(feature = "opentelemetry")]
     metrics_provider.force_flush()?;
     Ok(())

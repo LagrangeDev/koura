@@ -4,14 +4,11 @@ use koura_proto::service::v2::{DownloadExt, IndexNode, Ntv2RichMediaResp};
 use prost::Message;
 
 use crate::{
-    common::{Bot, Protocol, entity::Scene},
+    common::{Protocol, entity::Scene},
     message::{LocalVoice, Voice},
     service::{
         OidbServiceRequest, PacketEnv, ServiceContext,
-        message::{
-            MessageServiceExt,
-            utils::{extract_index_node, parse_download_url},
-        },
+        message::utils::{extract_index_node, parse_download_url},
         packet::nt_v2_richmedia::build_download_request,
     },
 };
@@ -99,29 +96,4 @@ pub(super) async fn get_group_voice_download_url(
         scene: Scene::Group(group),
     };
     Ok(ctx.send_request(req).await?.url)
-}
-
-impl Bot {
-    /// 获取私聊语音下载链接
-    pub async fn get_private_voice_download_url(
-        &self,
-        uin: i64,
-        voice: &Voice,
-    ) -> anyhow::Result<String> {
-        let uid = self.resolve_uid_required(uin)?.to_string();
-        self.service
-            .get_private_voice_download_url(uin, uid, voice)
-            .await
-    }
-
-    /// 获取群聊语音下载链接
-    pub async fn get_group_voice_download_url(
-        &self,
-        group: i64,
-        voice: &Voice,
-    ) -> anyhow::Result<String> {
-        self.service
-            .get_group_voice_download_url(group, voice)
-            .await
-    }
 }

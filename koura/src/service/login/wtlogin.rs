@@ -10,6 +10,7 @@ use strum::FromRepr;
 use crate::{
     common::{Bot, Protocol, Session},
     event::SessionUpdated,
+    plugin::session::require_bot_session,
     service::{
         EncryptType, Metadata, PacketEnv, RequestType, ServiceContext, ServiceRequest,
         login::require_session,
@@ -166,71 +167,69 @@ pub(super) async fn qrcode_login(ctx: &ServiceContext) -> anyhow::Result<LoginRe
     parse_login_resp(raw, &session)
 }
 
-impl Bot {
-    pub async fn qrcode_login(&self) -> anyhow::Result<()> {
-        let session = self.require_session()?.clone();
-        let mut resp = qrcode_login(&self.service).await?;
+pub(super) async fn bot_qrcode_login(bot: &Bot) -> anyhow::Result<()> {
+    let session = require_bot_session(bot)?.clone();
+    let mut resp = qrcode_login(bot.service()).await?;
 
-        let bot_info_data = resp.tlvs.remove(&0x11A);
-        let login_resp_data = resp.tlvs.remove(&0x543);
+    let bot_info_data = resp.tlvs.remove(&0x11A);
+    let login_resp_data = resp.tlvs.remove(&0x543);
 
-        session.update_bot_info(|info| {
-            if let Some(data) = &bot_info_data {
-                let mut reader = Reader::new(data.clone());
-                let _face_id = reader.read_u16()?;
-                info.age = reader.read_u8()?;
-                info.gender = reader.read_u8()?;
-                info.name = reader.read_string_with_prefix(Prefix::U8, false)?;
-            }
-            if let Some(data) = &login_resp_data {
-                let resp = ThirdPartyLoginResponse::decode(data.clone())?;
-                info.uid = resp
-                    .common_info
-                    .unwrap_or_default()
-                    .rsp_nt
-                    .unwrap_or_default()
-                    .uid
-                    .unwrap_or_default()
-                    .to_owned();
-            };
-            Ok(())
-        })?;
-
-        session.update_wlogin_sigs(|sigs| {
-            for (code, value) in &resp.tlvs {
-                match code {
-                    0x103 => sigs.st_web = value.clone(),
-                    0x143 => sigs.d2 = value.clone(),
-                    0x108 => sigs.ksid = value.clone(),
-                    0x10A => sigs.a2 = value.clone(),
-                    0x10C => sigs.a1_key = value.as_ref().try_into()?,
-                    0x10D => sigs.a2_key = value.as_ref().try_into()?,
-                    0x10E => sigs.st_key = value.as_ref().try_into()?,
-                    0x114 => sigs.st = value.clone(),
-                    0x120 => sigs.s_key = value.clone(),
-                    0x133 => sigs.wt_session_ticket = value.clone(),
-                    0x134 => sigs.wt_session_ticket_key = value.as_ref().try_into()?,
-                    0x305 => sigs.d2_key = value.as_ref().try_into()?,
-                    0x106 => sigs.a1 = value.clone(),
-                    0x16A => sigs.no_pic_sig = value.clone(),
-                    0x16D => sigs.super_key = value.clone(),
-                    0x512 => {
-                        let mut reader = Reader::new(value.clone());
-                        let domain_count = reader.read_i16()?;
-                        for _ in 0..domain_count {
-                            let domain = reader.read_string_with_prefix(Prefix::U16, false)?;
-                            let key = reader.read_string_with_prefix(Prefix::U16, false)?;
-                            let _pt4_token = reader.read_string_with_prefix(Prefix::U16, false)?;
-                            sigs.ps_key.insert(domain, key);
-                        }
-                    }
-                    _ => {}
-                };
-            }
-            Ok(())
-        })?;
-
-        self.emit(SessionUpdated { session });
+    session.update_bot_info(|info| {
+        if let Some(data) = &bot_info_data {
+            let mut reader = Reader::new(data.clone());
+            let _face_id = reader.read_u16()?;
+            info.age = reader.read_u8()?;
+            info.gender = reader.read_u8()?;
+            info.name = reader.read_string_with_prefix(Prefix::U8, false)?;
+        }
+        if let Some(data) = &login_resp_data {
+            let resp = ThirdPartyLoginResponse::decode(data.clone())?;
+            info.uid = resp
+                .common_info
+                .unwrap_or_default()
+                .rsp_nt
+                .unwrap_or_default()
+                .uid
+                .unwrap_or_default()
+                .to_owned();
+        };
         Ok(())
-    }
+    })?;
+
+    session.update_wlogin_sigs(|sigs| {
+        for (code, value) in &resp.tlvs {
+            match code {
+                0x103 => sigs.st_web = value.clone(),
+                0x143 => sigs.d2 = value.clone(),
+                0x108 => sigs.ksid = value.clone(),
+                0x10A => sigs.a2 = value.clone(),
+                0x10C => sigs.a1_key = value.as_ref().try_into()?,
+                0x10D => sigs.a2_key = value.as_ref().try_into()?,
+                0x10E => sigs.st_key = value.as_ref().try_into()?,
+                0x114 => sigs.st = value.clone(),
+                0x120 => sigs.s_key = value.clone(),
+                0x133 => sigs.wt_session_ticket = value.clone(),
+                0x134 => sigs.wt_session_ticket_key = value.as_ref().try_into()?,
+                0x305 => sigs.d2_key = value.as_ref().try_into()?,
+                0x106 => sigs.a1 = value.clone(),
+                0x16A => sigs.no_pic_sig = value.clone(),
+                0x16D => sigs.super_key = value.clone(),
+                0x512 => {
+                    let mut reader = Reader::new(value.clone());
+                    let domain_count = reader.read_i16()?;
+                    for _ in 0..domain_count {
+                        let domain = reader.read_string_with_prefix(Prefix::U16, false)?;
+                        let key = reader.read_string_with_prefix(Prefix::U16, false)?;
+                        let _pt4_token = reader.read_string_with_prefix(Prefix::U16, false)?;
+                        sigs.ps_key.insert(domain, key);
+                    }
+                }
+                _ => {}
+            };
+        }
+        Ok(())
+    })?;
+
+    bot.emit(SessionUpdated { session });
+    Ok(())
 }

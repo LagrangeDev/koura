@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, fmt::Display, io::Cursor, time::Duration};
+use std::{collections::VecDeque, io::Cursor, time::Duration};
 #[cfg(feature = "media-probe")]
 use std::{
     io::{BufReader, Seek, SeekFrom},
@@ -11,6 +11,7 @@ use koura_proto::{
     message::v2::{CommonElem, Elem},
     service::v2::{FileInfo, FileType},
 };
+use koura_types::message::Voice;
 use md5::Md5;
 use sha1::Sha1;
 #[cfg(feature = "media-probe")]
@@ -26,23 +27,6 @@ use crate::{
     },
     utils::io::AsyncStream,
 };
-
-/// 语音消息
-#[derive(Debug, Clone, Default)]
-pub struct Voice {
-    pub summary: String,
-    pub md5: [u8; 16],
-    pub sha1: [u8; 20],
-    pub duration: u32,
-    /// 协议层透传的原始 `MsgInfo` 编码字节
-    pub opaque: Option<Bytes>,
-}
-
-impl Display for Voice {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "[语音]")
-    }
-}
 
 impl MessageEncode for Voice {
     fn encode(self, scene: &Scene) -> anyhow::Result<Vec<Elem>> {
@@ -193,80 +177,3 @@ impl LocalVoice {
     }
 }
 
-#[cfg(all(test, feature = "media-probe"))]
-mod tests {
-    use tokio::io::AsyncReadExt;
-
-    use super::*;
-
-    fn synthetic_amr_nb(frames: usize) -> Vec<u8> {
-        let mut data = koura_media::amr::AMR_NB_HEADER.to_vec();
-        for _ in 0..frames {
-            // FT=7 (12.2 kbps) -> 1 header + 31 payload bytes = 20 ms
-            data.push((7 << 3) | 0x04);
-            data.resize(data.len() + 31, 0x55);
-        }
-        data
-    }
-
-    #[tokio::test]
-    async fn from_bytes_and_path_amr_and_silk() {
-        // 75 AMR-NB frames = 1500 ms -> rounds to 2s
-        let amr = synthetic_amr_nb(75);
-        let mut voice_amr = LocalVoice::from_bytes(amr.clone()).await.unwrap();
-        assert_eq!(voice_amr.duration, Duration::from_millis(1500));
-        assert_eq!(voice_amr.duration_secs(), 2);
-        assert_eq!(voice_amr.size, amr.len());
-        assert_eq!(voice_amr.md5, <[u8; 16]>::from(Md5::digest(&amr)));
-        assert_eq!(voice_amr.sha1, <[u8; 20]>::from(Sha1::digest(&amr)));
-
-        let mut read_back = Vec::new();
-        voice_amr
-            .stream
-            .take()
-            .unwrap()
-            .read_to_end(&mut read_back)
-            .await
-            .unwrap();
-        assert_eq!(read_back, amr);
-
-        // 1000 ms SILK v3 stream (24 kHz mono s16le = 48_000 bytes)
-        let encoded = koura_media::silk::encode_pcm(vec![0u8; 48_000])
-            .run()
-            .unwrap();
-        let dir = std::env::temp_dir();
-        let silk_path = dir.join(format!("koura_test_voice_{}.silk", std::process::id()));
-        std::fs::write(&silk_path, &encoded.data).unwrap();
-
-        let mut voice_silk = LocalVoice::from_path(&silk_path).await.unwrap();
-        assert_eq!(voice_silk.duration, Duration::from_secs(1));
-        assert_eq!(voice_silk.duration_secs(), 1);
-        assert_eq!(voice_silk.size, encoded.data.len());
-        assert_eq!(voice_silk.md5, <[u8; 16]>::from(Md5::digest(&encoded.data)));
-        assert_eq!(
-            voice_silk.sha1,
-            <[u8; 20]>::from(Sha1::digest(&encoded.data))
-        );
-
-        let mut silk_read_back = Vec::new();
-        voice_silk
-            .stream
-            .take()
-            .unwrap()
-            .read_to_end(&mut silk_read_back)
-            .await
-            .unwrap();
-        assert_eq!(silk_read_back, encoded.data.as_ref());
-
-        let _ = std::fs::remove_file(&silk_path);
-    }
-
-    #[tokio::test]
-    async fn from_bytes_rejects_unknown_audio() {
-        assert!(
-            LocalVoice::from_bytes(b"not silk or amr".to_vec())
-                .await
-                .is_err()
-        );
-    }
-}

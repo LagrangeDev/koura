@@ -9,7 +9,8 @@ mod voice_upload;
 use std::future::Future;
 
 use crate::{
-    message::{Image, MessageChain, Voice},
+    common::Bot,
+    message::{Image, LocalImage, LocalVoice, MessageChain, Voice},
     service::ServiceContext,
 };
 
@@ -113,5 +114,152 @@ impl MessageServiceExt for ServiceContext {
         voice: &Voice,
     ) -> anyhow::Result<String> {
         voice_download::get_group_voice_download_url(self, group, voice).await
+    }
+}
+
+/// High-level messaging & rich-media operations on [`Bot`].
+pub trait MessageBotExt {
+    fn send_private_message(
+        &self,
+        uin: i64,
+        messages: MessageChain,
+    ) -> impl Future<Output = anyhow::Result<u64>> + Send;
+    fn send_group_message(
+        &self,
+        group: i64,
+        messages: MessageChain,
+    ) -> impl Future<Output = anyhow::Result<u64>> + Send;
+    fn send_group_poke(
+        &self,
+        group: i64,
+        uin: i64,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn send_friend_poke(&self, uin: i64) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn upload_private_image(
+        &self,
+        uin: i64,
+        image: LocalImage,
+    ) -> impl Future<Output = anyhow::Result<Image>> + Send;
+    fn upload_group_image(
+        &self,
+        group: i64,
+        image: LocalImage,
+    ) -> impl Future<Output = anyhow::Result<Image>> + Send;
+    fn get_private_image_download_url(
+        &self,
+        uin: i64,
+        image: &Image,
+    ) -> impl Future<Output = anyhow::Result<String>> + Send;
+    fn get_group_image_download_url(
+        &self,
+        group: i64,
+        image: &Image,
+    ) -> impl Future<Output = anyhow::Result<String>> + Send;
+    fn upload_private_voice(
+        &self,
+        uin: i64,
+        voice: LocalVoice,
+    ) -> impl Future<Output = anyhow::Result<Voice>> + Send;
+    fn upload_group_voice(
+        &self,
+        group: i64,
+        voice: LocalVoice,
+    ) -> impl Future<Output = anyhow::Result<Voice>> + Send;
+    fn get_private_voice_download_url(
+        &self,
+        uin: i64,
+        voice: &Voice,
+    ) -> impl Future<Output = anyhow::Result<String>> + Send;
+    fn get_group_voice_download_url(
+        &self,
+        group: i64,
+        voice: &Voice,
+    ) -> impl Future<Output = anyhow::Result<String>> + Send;
+}
+
+impl MessageBotExt for Bot {
+    async fn send_private_message(
+        &self,
+        uin: i64,
+        messages: MessageChain,
+    ) -> anyhow::Result<u64> {
+        let uid = self.resolve_uid_required(uin)?.to_string();
+        self.service()
+            .send_private_message(uin, uid, messages)
+            .await
+    }
+
+    async fn send_group_message(
+        &self,
+        group: i64,
+        messages: MessageChain,
+    ) -> anyhow::Result<u64> {
+        self.service().send_group_message(group, messages).await
+    }
+
+    async fn send_group_poke(&self, group: i64, uin: i64) -> anyhow::Result<()> {
+        self.service().send_group_poke(group, uin).await
+    }
+
+    async fn send_friend_poke(&self, uin: i64) -> anyhow::Result<()> {
+        self.service().send_friend_poke(uin).await
+    }
+
+    async fn upload_private_image(&self, uin: i64, image: LocalImage) -> anyhow::Result<Image> {
+        image_upload::bot_upload_private_image(self, uin, image).await
+    }
+
+    async fn upload_group_image(&self, group: i64, image: LocalImage) -> anyhow::Result<Image> {
+        image_upload::bot_upload_group_image(self, group, image).await
+    }
+
+    async fn get_private_image_download_url(
+        &self,
+        uin: i64,
+        image: &Image,
+    ) -> anyhow::Result<String> {
+        let uid = self.resolve_uid_required(uin)?.to_string();
+        self.service()
+            .get_private_image_download_url(uin, uid, image)
+            .await
+    }
+
+    async fn get_group_image_download_url(
+        &self,
+        group: i64,
+        image: &Image,
+    ) -> anyhow::Result<String> {
+        self.service()
+            .get_group_image_download_url(group, image)
+            .await
+    }
+
+    async fn upload_private_voice(&self, uin: i64, voice: LocalVoice) -> anyhow::Result<Voice> {
+        voice_upload::bot_upload_private_voice(self, uin, voice).await
+    }
+
+    async fn upload_group_voice(&self, group: i64, voice: LocalVoice) -> anyhow::Result<Voice> {
+        voice_upload::bot_upload_group_voice(self, group, voice).await
+    }
+
+    async fn get_private_voice_download_url(
+        &self,
+        uin: i64,
+        voice: &Voice,
+    ) -> anyhow::Result<String> {
+        let uid = self.resolve_uid_required(uin)?.to_string();
+        self.service()
+            .get_private_voice_download_url(uin, uid, voice)
+            .await
+    }
+
+    async fn get_group_voice_download_url(
+        &self,
+        group: i64,
+        voice: &Voice,
+    ) -> anyhow::Result<String> {
+        self.service()
+            .get_group_voice_download_url(group, voice)
+            .await
     }
 }

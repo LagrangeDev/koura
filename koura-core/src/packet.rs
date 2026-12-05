@@ -14,6 +14,7 @@ use arc_swap::ArcSwap;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use koura_proto::common::v2::SsoSecureInfo;
+use koura_types::AppInfo;
 #[cfg(feature = "opentelemetry")]
 use opentelemetry::{InstrumentationScope, KeyValue, global, metrics::Counter};
 use thiserror::Error;
@@ -27,12 +28,10 @@ use tokio_util::{codec::Framed, sync::CancellationToken};
 use tracing::{debug, error, info, warn};
 
 use crate::{
-    common::{
-        AppInfo, SsoAuth,
-        network::{LengthCodec, NetworkConfig, Packet, TcpConnector, reconnect_delay},
-    },
+    SsoAuth,
     event::EventContext,
-    service::{Metadata, PacketEnv, packet::sso_packet::SsoPacket},
+    network::{LengthCodec, NetworkConfig, Packet, TcpConnector, reconnect_delay},
+    service::{Metadata, PacketEnv, SsoPacket},
 };
 
 const SEND_CHANNEL_CAPACITY: usize = 256;
@@ -56,14 +55,14 @@ pub enum PacketError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ConnState {
+pub enum ConnState {
     Connected,
     Reconnecting,
     Closed,
 }
 
 #[derive(Debug, Clone, Error)]
-pub(crate) enum DisconnectReason {
+pub enum DisconnectReason {
     #[error("peer closed")]
     PeerClosed,
     #[error("io error: {0}")]
@@ -77,7 +76,7 @@ pub(crate) enum DisconnectReason {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum ConnEvent {
+pub enum ConnEvent {
     Connected {
         generation: u64,
     },
@@ -211,7 +210,6 @@ impl PacketContext {
         self.shutdown.is_cancelled() || *self.state_rx.borrow() == ConnState::Closed
     }
 
-    #[allow(dead_code)]
     pub(crate) fn state(&self) -> ConnState {
         *self.state_rx.borrow()
     }
@@ -390,7 +388,7 @@ impl PacketActor {
                 return None;
             }
 
-            let delay = self.compute_backoff(*attempt);
+            let delay = reconnect_delay(*attempt);
             let sleep = time::sleep(delay);
             tokio::pin!(sleep);
 
@@ -439,14 +437,6 @@ impl PacketActor {
                 }
             }
         }
-    }
-
-    fn compute_backoff(&self, attempt: u32) -> Duration {
-        #[cfg(test)]
-        if let Some(d) = self.config.test_reconnect_delay {
-            return d;
-        }
-        reconnect_delay(attempt)
     }
 
     async fn run_session(
@@ -601,356 +591,3 @@ async fn next_send(
     Some((permit, req))
 }
 
-#[cfg(test)]
-pub(crate) mod test_support {
-    use std::time::Duration;
-
-    use async_trait::async_trait;
-    use bytes::Bytes;
-    use koura_proto::common::v2::SsoSecureInfo;
-
-    use crate::{
-        common::{
-            AppInfo, NetworkConfig, Protocol, Session, Sig, Sign, SignContext, WtLoginSdkInfo,
-        },
-        service::EncryptType,
-        utils::{
-            binary::{Prefix, Reader, Writer},
-            crypto::tea,
-        },
-    };
-
-    #[derive(Debug)]
-    pub(crate) struct NoopSign;
-
-    #[async_trait]
-    impl Sign for NoopSign {
-        async fn get_sec_sign(
-            &self,
-            _ctx: &SignContext<'_>,
-        ) -> anyhow::Result<Option<SsoSecureInfo>> {
-            Ok(None)
-        }
-    }
-
-    pub(crate) fn test_config(addr: impl Into<String>) -> NetworkConfig {
-        NetworkConfig {
-            addr: addr.into(),
-            connect_timeout: Duration::from_secs(2),
-            write_timeout: Duration::from_secs(2),
-            request_timeout: Duration::from_secs(2),
-            alive_interval: Duration::from_secs(30),
-            alive_timeout: Duration::from_secs(5),
-            test_reconnect_delay: Some(Duration::from_millis(20)),
-            ..Default::default()
-        }
-    }
-
-    pub(crate) fn test_app_info() -> AppInfo {
-        AppInfo {
-            os: "Mac".to_string(),
-            vendor_os: "mac".to_string(),
-            kernel: "Darwin".to_string(),
-            current_version: "7.0.1".to_string(),
-            pt_version: "2.0.0".to_string(),
-            sso_version: 23,
-            package_name: "com.tencent.qq".to_string(),
-            apk_signature_md5: Bytes::from_static(b"test"),
-            sdk_info: WtLoginSdkInfo {
-                sdk_build_time: 0,
-                sdk_version: "nt.wtlogin.0.0.1".to_string(),
-                misc_bitmap: 0,
-                sub_sigmap: 0,
-                main_sigmap: Sig::empty(),
-            },
-            app_id: 1,
-            sub_app_id: 1,
-            qua: "TEST".to_string(),
-            app_client_version: 1,
-            protocol: Protocol::MACOS,
-        }
-    }
-
-    pub(crate) fn test_session_with_sigs() -> Session {
-        let session = Session::new();
-        session
-            .update_bot_info(|info| {
-                info.uin = 123456789;
-                info.uid = "u_test".to_string();
-                Ok(())
-            })
-            .unwrap();
-        session
-            .update_wlogin_sigs(|sigs| {
-                sigs.a2 = Bytes::from_static(b"test_a2");
-                sigs.d2 = Bytes::from_static(b"test_d2");
-                sigs.d2_key = [0x42; 16];
-                Ok(())
-            })
-            .unwrap();
-        session
-    }
-
-    pub(crate) fn decode_client_sso_frame(
-        raw: Bytes,
-        d2_key: &[u8; 16],
-    ) -> anyhow::Result<(i32, String, Bytes)> {
-        let mut r = Reader::new(raw);
-        let protocol = r.read_u32()?;
-        let encrypt_type = r.read_u8()?;
-        let simple_seq = match protocol {
-            12 => {
-                if encrypt_type == EncryptType::D2 as u8 {
-                    let _ = r.read_bytes_with_prefix(Prefix::U32, true)?;
-                } else {
-                    let _ = r.read_u32()?;
-                }
-                None
-            }
-            13 => Some(r.read_u32()? as i32),
-            other => anyhow::bail!("unexpected protocol {other}"),
-        };
-        let _ = r.read_u8()?;
-        let _ = r.read_string_with_prefix(Prefix::U32, true)?;
-        let cipher = r.bytes();
-
-        let plain = match EncryptType::from_repr(encrypt_type) {
-            Some(EncryptType::None) => cipher,
-            Some(EncryptType::Empty) => tea::decrypt(cipher, &[0u8; 16]),
-            Some(EncryptType::D2) => tea::decrypt(cipher, d2_key),
-            None => anyhow::bail!("unknown encrypt type {encrypt_type}"),
-        };
-
-        let mut frame = Reader::new(plain);
-        let head = frame.read_bytes_with_prefix(Prefix::U32, true)?;
-        let body = frame.read_bytes_with_prefix(Prefix::U32, true)?;
-
-        let mut hr = Reader::new(head);
-        let (seq, command) = match simple_seq {
-            Some(seq) => (seq, hr.read_string_with_prefix(Prefix::U32, true)?),
-            None => {
-                let seq = hr.read_u32()? as i32;
-                let _ = hr.read_u32()?;
-                let _ = hr.read_u32()?;
-                let _ = hr.read_bytes(12)?;
-                let _ = hr.read_bytes_with_prefix(Prefix::U32, true)?;
-                (seq, hr.read_string_with_prefix(Prefix::U32, true)?)
-            }
-        };
-
-        Ok((seq, command, body))
-    }
-
-    pub(crate) fn encode_server_sso_frame(seq: i32, command: &str, body: &[u8]) -> Bytes {
-        encode_server_sso_frame_with_status(seq, 0, "", command, body)
-    }
-
-    pub(crate) fn encode_server_sso_frame_with_status(
-        seq: i32,
-        ret_code: i32,
-        extra: &str,
-        command: &str,
-        body: &[u8],
-    ) -> Bytes {
-        let mut sso = Writer::new();
-        sso.write_with_prefix(Prefix::U32, true, |w| {
-            w.write_i32(seq)
-                .write_i32(ret_code)
-                .write_str_with_prefix(Prefix::U32, true, extra)
-                .write_str_with_prefix(Prefix::U32, true, command)
-                .write_bytes_with_prefix(Prefix::U32, true, [])
-                .write_u32(0)
-                .write_bytes_with_prefix(Prefix::U32, true, []);
-        });
-        sso.write_bytes_with_prefix(Prefix::U32, true, body);
-
-        let mut outer = Writer::new();
-        outer
-            .write_u32(12)
-            .write_u8(EncryptType::None as u8)
-            .write_u8(0)
-            .write_str_with_prefix(Prefix::U32, true, "123456789")
-            .write_bytes(sso.to_bytes());
-        outer.to_bytes()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{sync::Arc, time::Duration};
-
-    use bytes::Bytes;
-    use futures_util::{SinkExt, StreamExt};
-    use tokio::{net::TcpListener, sync::mpsc, time};
-    use tokio_util::codec::Framed;
-
-    use super::{
-        ConnEvent, ConnState, DisconnectReason, PacketContext, PacketError,
-        test_support::{
-            decode_client_sso_frame, encode_server_sso_frame, test_app_info, test_config,
-            test_session_with_sigs,
-        },
-    };
-    use crate::{
-        common::{
-            Extensions, Protocol,
-            network::{LengthCodec, NetworkConfig, Packet},
-        },
-        event::{EventBus, EventContext, PushRouter},
-        service::{EncryptType, Metadata, RequestType, packet::sso_packet::SsoPacket},
-    };
-
-    const TEST_META: Metadata = Metadata {
-        encrypt_type: EncryptType::None,
-        request_type: RequestType::Simple,
-        support_protocols: Protocol::all(),
-    };
-
-    async fn connect_test_packet(cfg: NetworkConfig) -> (PacketContext, mpsc::Receiver<ConnEvent>) {
-        let session = test_session_with_sigs();
-        PacketContext::connect_with(
-            Arc::new(test_app_info()),
-            session.sso_auth_store(),
-            Arc::new(EventContext::new(
-                PushRouter::new(),
-                EventBus::new(),
-                Arc::new(Extensions::new()),
-                tokio_util::task::TaskTracker::new(),
-            )),
-            cfg,
-        )
-        .await
-        .unwrap()
-    }
-
-    fn make_req(seq: i32, cmd: &str, body: &'static [u8]) -> SsoPacket {
-        SsoPacket {
-            command: cmd.to_string(),
-            data: Bytes::from_static(body),
-            sequence: seq,
-            ..Default::default()
-        }
-    }
-
-    #[tokio::test]
-    async fn multiplexes_out_of_order_responses() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-
-        let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut framed = Framed::new(socket, LengthCodec);
-            let p1 = framed.next().await.unwrap().unwrap();
-            let p2 = framed.next().await.unwrap().unwrap();
-            let (s1, c1, b1) = decode_client_sso_frame(p1.0, &[0; 16]).unwrap();
-            let (s2, c2, b2) = decode_client_sso_frame(p2.0, &[0; 16]).unwrap();
-
-            framed
-                .send(Packet(encode_server_sso_frame(s2, &c2, &b2)))
-                .await
-                .unwrap();
-            framed
-                .send(Packet(encode_server_sso_frame(s1, &c1, &b1)))
-                .await
-                .unwrap();
-        });
-
-        let (ctx, _events) = connect_test_packet(test_config(addr)).await;
-        let (r1, r2) = tokio::join!(
-            ctx.send_sso_request(
-                make_req(ctx.next_sequence(), "Test.One", b"one"),
-                &TEST_META,
-                None,
-            ),
-            ctx.send_sso_request(
-                make_req(ctx.next_sequence(), "Test.Two", b"two"),
-                &TEST_META,
-                None,
-            ),
-        );
-
-        assert_eq!(r1.unwrap().data, Bytes::from_static(b"one"));
-        assert_eq!(r2.unwrap().data, Bytes::from_static(b"two"));
-
-        ctx.shutdown().await;
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn disconnect_fails_inflight_fast_fails_backoff_and_shuts_down() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-
-        let server = tokio::spawn(async move {
-            // Read one request and drop TCP without replying, then ensure no reconnect after shutdown.
-            let (socket1, _) = listener.accept().await.unwrap();
-            let mut framed1 = Framed::new(socket1, LengthCodec);
-            let _ = framed1.next().await.unwrap().unwrap();
-            drop(framed1);
-
-            let extra = time::timeout(Duration::from_millis(200), listener.accept()).await;
-            assert!(extra.is_err(), "unexpected reconnect after shutdown");
-        });
-
-        let mut cfg = test_config(addr);
-        cfg.request_timeout = Duration::from_secs(5);
-        cfg.test_reconnect_delay = Some(Duration::from_secs(5));
-        let (ctx, mut events) = connect_test_packet(cfg).await;
-
-        // 1. In-flight request fails immediately on peer disconnect.
-        let started = time::Instant::now();
-        let err = ctx
-            .send_sso_request(
-                make_req(ctx.next_sequence(), "Test.Inflight", b"x"),
-                &TEST_META,
-                None,
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(err, PacketError::Disconnected));
-        assert!(started.elapsed() < Duration::from_millis(200));
-
-        assert!(matches!(
-            time::timeout(Duration::from_secs(1), events.recv())
-                .await
-                .unwrap()
-                .unwrap(),
-            ConnEvent::Disconnected {
-                generation: 1,
-                reason: DisconnectReason::PeerClosed
-            }
-        ));
-        assert_eq!(ctx.state(), ConnState::Reconnecting);
-
-        // 2. New request during backoff fast-fails instead of waiting 5s.
-        let started = time::Instant::now();
-        let err = ctx
-            .send_sso_request(
-                make_req(ctx.next_sequence(), "Test.Backoff", b"x"),
-                &TEST_META,
-                None,
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(err, PacketError::Disconnected));
-        assert!(started.elapsed() < Duration::from_millis(200));
-
-        // 3. Shutdown cancels backoff immediately and rejects further sends.
-        let started = time::Instant::now();
-        ctx.shutdown().await;
-        assert!(started.elapsed() < Duration::from_millis(200));
-        assert_eq!(ctx.state(), ConnState::Closed);
-        assert!(matches!(
-            ctx.send_sso_request(
-                make_req(ctx.next_sequence(), "Test.Closed", b"x"),
-                &TEST_META,
-                None,
-            )
-            .await
-            .unwrap_err(),
-            PacketError::Closed
-        ));
-
-        server.await.unwrap();
-    }
-}

@@ -1,14 +1,12 @@
 mod contact;
 
-use std::fmt::Debug;
-
 pub use contact::{Friend, FriendCategory, Gender, Group, GroupMember, GroupPermission, Stranger};
 
 #[derive(Debug, Clone)]
 pub enum Scene {
-    // 私聊
+    /// 私聊
     Private(i64, String),
-    // 群聊
+    /// 群聊
     Group(i64),
 }
 

@@ -1,10 +1,10 @@
 use bytes::Bytes;
 use koura_proto::service::v2::Oidb;
+use koura_types::Protocol;
 use prost::Message;
 use thiserror::Error;
 
 use crate::{
-    common::Protocol,
     service::{EncryptType, Metadata, PacketEnv, RequestType, ServiceRequest},
     utils::marker::CommandMarker,
 };

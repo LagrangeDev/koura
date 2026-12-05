@@ -1,30 +1,12 @@
-use std::{collections::VecDeque, fmt::Display};
+use std::collections::VecDeque;
 
 use koura_proto::message::v2::{Elem, Text as PbText};
+use koura_types::message::Text;
 
 use crate::{
     common::entity::Scene,
     message::{MessageDecode, MessageEncode},
 };
-
-#[derive(Debug, Clone)]
-pub struct Text {
-    pub content: String,
-}
-
-impl Text {
-    pub fn new(content: impl Into<String>) -> Self {
-        Self {
-            content: content.into(),
-        }
-    }
-}
-
-impl Display for Text {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.content)
-    }
-}
 
 impl MessageEncode for Text {
     fn encode(self, _scene: &Scene) -> anyhow::Result<Vec<Elem>> {

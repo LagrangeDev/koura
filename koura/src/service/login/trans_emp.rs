@@ -7,10 +7,10 @@ use prost::Message;
 use strum::FromRepr;
 
 use crate::{
-    common::{Bot, Protocol, Session},
+    common::{Protocol, Session},
     service::{
         EncryptType, Metadata, PacketEnv, RequestType, ServiceContext, ServiceRequest,
-        login::{LoginServiceExt, require_session},
+        login::require_session,
         packet::{
             tlv::decode_tlv,
             wt_login::{build_trans_emp_12, build_trans_emp_31, parse, parse_code2d_packet},
@@ -219,14 +219,4 @@ pub(super) async fn get_qrcode_result(
         })?;
     };
     Ok(state)
-}
-
-impl Bot {
-    pub async fn fetch_qrcode(&self, qrcode_size: u32) -> anyhow::Result<QrCode> {
-        self.service.fetch_qrcode(qrcode_size).await
-    }
-
-    pub async fn get_qrcode_result(&self, qr_sig: Bytes) -> anyhow::Result<QrcodeState> {
-        self.service.get_qrcode_result(qr_sig).await
-    }
 }

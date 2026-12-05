@@ -73,7 +73,7 @@ impl Extensions {
         self.map.is_empty()
     }
 
-    pub(crate) fn extend(&mut self, other: Extensions) {
+    pub fn extend(&mut self, other: Extensions) {
         self.map.extend(other.map);
     }
 }

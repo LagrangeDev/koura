@@ -9,10 +9,10 @@ use prost::Message;
 
 use crate::{
     common::{
-        Bot, Protocol,
+        Protocol,
         entity::{Friend, FriendCategory, Gender},
     },
-    service::{OidbServiceRequest, PacketEnv, ServiceContext, system::SystemServiceExt},
+    service::{OidbServiceRequest, PacketEnv, ServiceContext},
     utils::InternedStr,
 };
 
@@ -132,11 +132,4 @@ pub(super) async fn fetch_friends(
         }
     }
     Ok((friends, categories))
-}
-
-impl Bot {
-    /// 获取好友列表
-    pub async fn fetch_friends(&self) -> anyhow::Result<(Vec<Friend>, Vec<FriendCategory>)> {
-        self.service.fetch_friends().await
-    }
 }

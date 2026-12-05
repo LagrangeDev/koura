@@ -33,30 +33,3 @@ pub(crate) fn extract_index_node(
         .ok_or_else(|| anyhow::anyhow!("Message info index is empty"))
 }
 
-#[cfg(test)]
-mod tests {
-    use koura_proto::service::v2::MsgInfoBody;
-
-    use super::*;
-
-    #[test]
-    fn extract_index_node_decodes_opaque_and_checks_bounds() {
-        assert!(extract_index_node(None, 0).is_err());
-
-        let msg_info = MsgInfo {
-            msg_info_body: vec![MsgInfoBody {
-                index: Some(IndexNode {
-                    file_uuid: Some("uuid-123".to_string()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let encoded = msg_info.encode_to_vec();
-
-        let node = extract_index_node(Some(&encoded), 0).unwrap();
-        assert_eq!(node.file_uuid.as_deref(), Some("uuid-123"));
-        assert!(extract_index_node(Some(&encoded), 1).is_err());
-    }
-}

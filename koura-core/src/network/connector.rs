@@ -5,7 +5,7 @@ use tokio::{net::TcpStream, time};
 use tokio_util::codec::Framed;
 use tracing::{debug, info, warn};
 
-use crate::common::network::codec::LengthCodec;
+use crate::network::codec::LengthCodec;
 
 const DEFAULT_SERVER: &str = "msfwifi.3g.qq.com";
 const DEFAULT_PORT: u16 = 14000;
@@ -22,8 +22,6 @@ pub struct NetworkConfig {
     pub keepalive_idle: Duration,
     pub keepalive_interval: Duration,
     pub stable_duration: Duration,
-    #[cfg(test)]
-    pub(crate) test_reconnect_delay: Option<Duration>,
 }
 
 impl Default for NetworkConfig {
@@ -39,8 +37,6 @@ impl Default for NetworkConfig {
             keepalive_idle: Duration::from_secs(30),
             keepalive_interval: Duration::from_secs(10),
             stable_duration: Duration::from_secs(30),
-            #[cfg(test)]
-            test_reconnect_delay: None,
         }
     }
 }
