@@ -29,10 +29,16 @@ impl PushHandler for KickNT {
         _session: &Session,
     ) -> anyhow::Result<()> {
         let e = KickNtReq::decode(packet.data.as_ref())?;
+        let title = e.tips_title.unwrap_or_default();
+        let info = e.tips_info.unwrap_or_default();
+
         ctx.emit(KickEvent {
-            title: e.tips_title.unwrap_or_default(),
-            info: e.tips_info.unwrap_or_default(),
+            title: title.clone(),
+            info: info.clone(),
         });
+        if let Some(bot) = ctx.bot() {
+            bot.handle_kick(title, info);
+        }
         Ok(())
     }
 }

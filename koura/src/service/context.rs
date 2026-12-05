@@ -1,10 +1,4 @@
-use std::{
-    ops::Deref,
-    sync::{
-        Arc,
-        atomic::{AtomicI32, Ordering},
-    },
-};
+use std::{ops::Deref, sync::Arc};
 
 use crate::{
     common::{AppInfo, PacketContext, Session},
@@ -15,13 +9,11 @@ use crate::{
 pub(crate) struct ServiceContext {
     pub(crate) app_info: Arc<AppInfo>,
     pub(crate) session: Arc<Session>,
-    pub(crate) sequence: AtomicI32,
     pub(crate) packet: PacketContext,
 }
 
 impl ServiceContext {
     pub(crate) fn new(
-        seq: i32,
         app_info: Arc<AppInfo>,
         session: Arc<Session>,
         packet_context: PacketContext,
@@ -29,13 +21,12 @@ impl ServiceContext {
         Self {
             app_info,
             session,
-            sequence: AtomicI32::new(seq),
             packet: packet_context,
         }
     }
 
     fn new_sequence(&self) -> i32 {
-        self.sequence.fetch_add(1, Ordering::SeqCst)
+        self.packet.next_sequence()
     }
 
     fn encode<S>(

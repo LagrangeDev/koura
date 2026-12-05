@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use bytes::Bytes;
 use jiff::Timestamp;
 use koura_macros::command;
@@ -9,10 +11,14 @@ use crate::{
     service::{EncryptType, Metadata, RequestType, ServiceContext, ServiceRequest},
 };
 
+pub(crate) const DEFAULT_SSO_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(270);
+const MIN_SSO_HEARTBEAT_SECS: u64 = 30;
+const MAX_SSO_HEARTBEAT_SECS: u64 = 600;
+
 #[command("trpc.qq_new_tech.status_svc.StatusService.SsoHeartBeat")]
 pub(crate) struct SsoHeartBeatEventReq;
 pub(crate) struct SsoHeartBeatEventResp {
-    _interval: i32,
+    pub(crate) interval: u64,
 }
 
 impl ServiceRequest for SsoHeartBeatEventReq {
@@ -54,14 +60,22 @@ impl ServiceRequest for SsoHeartBeatEventReq {
     ) -> anyhow::Result<Self::Response> {
         let resp = SsoHeartBeatResponse::decode(data)?;
         Ok(SsoHeartBeatEventResp {
-            _interval: resp.interval.unwrap_or_default() as i32,
+            interval: resp.interval.unwrap_or_default(),
         })
     }
 }
 
 impl ServiceContext {
-    pub async fn sso_heartbeat(&self) -> anyhow::Result<()> {
-        let _resp = self.send_request(SsoHeartBeatEventReq).await?;
-        Ok(())
+    pub async fn sso_heartbeat(&self) -> anyhow::Result<Duration> {
+        let resp = self.send_request(SsoHeartBeatEventReq).await?;
+        let interval = if resp.interval == 0 {
+            DEFAULT_SSO_HEARTBEAT_INTERVAL
+        } else {
+            Duration::from_secs(
+                resp.interval
+                    .clamp(MIN_SSO_HEARTBEAT_SECS, MAX_SSO_HEARTBEAT_SECS),
+            )
+        };
+        Ok(interval)
     }
 }

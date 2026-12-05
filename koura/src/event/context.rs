@@ -1,6 +1,6 @@
 use std::{
     fmt::{Debug, Formatter},
-    sync::{OnceLock, Weak},
+    sync::{Arc, OnceLock, Weak},
 };
 
 use ahash::AHashMap;
@@ -45,6 +45,10 @@ impl EventContext {
 
     pub(crate) fn bind_bot(&self, bot: Weak<Bot>) {
         let _ = self.bot.set(bot);
+    }
+
+    pub(crate) fn bot(&self) -> Option<Arc<Bot>> {
+        self.bot.get().and_then(Weak::upgrade)
     }
 
     pub(crate) fn emit<E: Event>(&self, event: E) {

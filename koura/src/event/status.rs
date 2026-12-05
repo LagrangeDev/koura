@@ -20,4 +20,5 @@ impl Event for BotOffline {
 pub enum OfflineReason {
     Network,
     Kick { title: String, message: String },
+    Shutdown,
 }

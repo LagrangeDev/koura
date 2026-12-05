@@ -1,33 +1,43 @@
 use std::{
     fmt::{Debug, Formatter},
     sync::{
-        Arc, Weak,
+        Arc, Mutex as StdMutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
 
-use dashmap::DashMap;
 use delegate::delegate;
 #[cfg(feature = "opentelemetry")]
 use opentelemetry::{InstrumentationScope, KeyValue, global, metrics::Gauge};
-use tokio::{task::JoinHandle, time};
+use tokio::{
+    sync::{Mutex, mpsc},
+    task::JoinHandle,
+    time,
+};
+use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use crate::{
     common::{
-        App, AppInfo, PacketContext, Session, Sign, cache::Cache, highway::HighWayContext,
-        network::reconnect_delay,
+        App, AppInfo, NetworkConfig, PacketContext, Session, Sign,
+        cache::Cache,
+        highway::HighWayContext,
+        packet::{ConnEvent, ConnState, DisconnectReason},
     },
     event::{BotOffline, Dispatcher, Event, EventContext, OfflineReason, SessionExpired},
-    service::ServiceContext,
+    service::{
+        ServiceContext, login::RegisterError, system::sso_heartbeat::DEFAULT_SSO_HEARTBEAT_INTERVAL,
+    },
 };
+
+const MAX_CONSECUTIVE_SSO_HEARTBEAT_FAILURES: u32 = 2;
 
 pub struct BotBuilder {
     app_info: AppInfo,
     session: Session,
     sign_provider: Option<Box<dyn Sign>>,
     dispatcher: Dispatcher,
+    network_config: NetworkConfig,
 }
 
 impl BotBuilder {
@@ -37,6 +47,7 @@ impl BotBuilder {
             session: rand::random(),
             sign_provider: None,
             dispatcher: Dispatcher::new(),
+            network_config: NetworkConfig::default(),
         }
     }
 
@@ -55,6 +66,11 @@ impl BotBuilder {
         self
     }
 
+    pub fn network_config(mut self, config: NetworkConfig) -> Self {
+        self.network_config = config;
+        self
+    }
+
     pub async fn run(self) -> anyhow::Result<Arc<Bot>> {
         let app_info = Arc::new(self.app_info);
         let session = Arc::new(self.session);
@@ -63,62 +79,61 @@ impl BotBuilder {
             .ok_or_else(|| anyhow::anyhow!("sign provider not configured"))?;
         let event = Arc::new(EventContext::new(self.dispatcher));
 
-        let packet = PacketContext::connect_with(
+        let (packet, conn_events) = PacketContext::connect_with(
             app_info.clone(),
             session.clone(),
             event.clone(),
             sign_provider,
+            self.network_config,
         )
         .await?;
-        let service = ServiceContext::new(1, app_info.clone(), session.clone(), packet);
-        let service = Arc::new(service);
+        let service = Arc::new(ServiceContext::new(
+            app_info.clone(),
+            session.clone(),
+            packet,
+        ));
         let highway = Arc::new(HighWayContext::new(
             service.clone(),
             app_info.clone(),
             session.clone(),
         ));
         let cache = Arc::new(Cache::new(service.clone()));
-        let tasks = DashMap::new();
 
-        let service_clone = service.clone();
-        let handle = tokio::spawn(async move {
-            let mut interval = time::interval(Duration::from_secs(10));
-            interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
-            loop {
-                interval.tick().await;
-                if let Err(e) = service_clone.heart_beat().await {
-                    error!("heartbeat failed: {}", e);
-                };
-            }
-        });
-        tasks.insert("heartbeat".to_string(), handle);
+        let shutdown = CancellationToken::new();
 
         let bot = Arc::new(Bot {
             online: AtomicBool::new(false),
+            desired_online: AtomicBool::new(false),
             session,
             cache,
             event: event.clone(),
             service,
             highway,
-            tasks,
+            shutdown: shutdown.clone(),
+            sso_heartbeat_cancel: StdMutex::new(None),
+            supervisor_handle: Mutex::new(None),
             #[cfg(feature = "opentelemetry")]
             metrics: BotMetrics::new(),
         });
         event.bind_bot(Arc::downgrade(&bot));
-        bot.spawn_reconnect();
+        bot.spawn_supervisor(conn_events, shutdown).await;
         Ok(bot)
     }
 }
 
 pub struct Bot {
     pub(crate) online: AtomicBool,
+    pub(crate) desired_online: AtomicBool,
     pub(crate) session: Arc<Session>,
 
     pub(crate) cache: Arc<Cache>,
     pub(crate) event: Arc<EventContext>,
     pub(crate) service: Arc<ServiceContext>,
     pub(crate) highway: Arc<HighWayContext>,
-    pub(crate) tasks: DashMap<String, JoinHandle<()>>,
+
+    shutdown: CancellationToken,
+    sso_heartbeat_cancel: StdMutex<Option<CancellationToken>>,
+    supervisor_handle: Mutex<Option<JoinHandle<()>>>,
 
     #[cfg(feature = "opentelemetry")]
     metrics: BotMetrics,
@@ -175,6 +190,14 @@ impl Bot {
         )
     }
 
+    pub(crate) fn set_desired_online(&self, desired: bool) {
+        self.desired_online.store(desired, Ordering::SeqCst);
+    }
+
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        self.shutdown.is_cancelled()
+    }
+
     delegate! {
         to self.cache {
             pub fn friends(&self) -> Arc<crate::common::FriendCache>;
@@ -189,102 +212,472 @@ impl Bot {
         self.event.emit(event);
     }
 
-    fn spawn_reconnect(self: &Arc<Self>) {
+    async fn spawn_supervisor(
+        self: &Arc<Self>,
+        conn_events: mpsc::Receiver<ConnEvent>,
+        shutdown: CancellationToken,
+    ) {
         let weak = Arc::downgrade(self);
-        let handle = tokio::spawn(reconnect_loop(weak));
-        self.tasks.insert("reconnect".to_string(), handle);
+        let handle = tokio::spawn(supervisor_loop(weak, conn_events, shutdown));
+        *self.supervisor_handle.lock().await = Some(handle);
     }
 
-    pub(crate) fn abort_task(&self, name: &str) {
-        if let Some((_, handle)) = self.tasks.remove(name) {
-            handle.abort();
+    pub(crate) fn start_sso_heartbeat(&self) {
+        let token = self.shutdown.child_token();
+        {
+            let mut slot = self
+                .sso_heartbeat_cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(prev) = slot.replace(token.clone()) {
+                prev.cancel();
+            }
+        }
+
+        let service = self.service.clone();
+        tokio::spawn(async move {
+            let mut interval = DEFAULT_SSO_HEARTBEAT_INTERVAL;
+            let mut consecutive_failures = 0u32;
+
+            loop {
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    _ = time::sleep(interval) => {}
+                }
+
+                match service.sso_heartbeat().await {
+                    Ok(next_interval) => {
+                        interval = next_interval;
+                        consecutive_failures = 0;
+                    }
+                    Err(e) => {
+                        if token.is_cancelled() {
+                            break;
+                        }
+                        consecutive_failures += 1;
+                        error!(
+                            err = %e,
+                            consecutive_failures,
+                            "sso heartbeat failed"
+                        );
+                        if consecutive_failures >= MAX_CONSECUTIVE_SSO_HEARTBEAT_FAILURES {
+                            service.packet.force_reconnect("sso heartbeat failed");
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    pub(crate) fn cancel_sso_heartbeat(&self) {
+        let mut slot = self
+            .sso_heartbeat_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(token) = slot.take() {
+            token.cancel();
         }
     }
 
-    fn handle_disconnect(&self) -> bool {
-        let was_online = self.online.load(Ordering::SeqCst);
-        if was_online {
-            self.set_online(
-                false,
-                #[cfg(feature = "opentelemetry")]
-                Some("disconnected".to_string()),
+    pub(crate) fn handle_kick(&self, title: String, message: String) {
+        warn!(title = %title, message = %message, "bot kicked by server");
+        self.set_desired_online(false);
+        self.cancel_sso_heartbeat();
+        self.service.packet.trigger_shutdown();
+        self.shutdown.cancel();
+
+        if self.online.swap(false, Ordering::SeqCst) {
+            #[cfg(feature = "opentelemetry")]
+            self.metrics.online.record(
+                0,
+                &[
+                    KeyValue::new("uin", self.uin()),
+                    KeyValue::new("reason", "kicked"),
+                ],
             );
-            self.abort_task("sso_heartbeat");
+            self.emit(BotOffline {
+                reason: OfflineReason::Kick { title, message },
+            });
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        self.set_desired_online(false);
+        self.cancel_sso_heartbeat();
+        self.shutdown.cancel();
+        self.service.packet.shutdown().await;
+
+        let handle = self.supervisor_handle.lock().await.take();
+        if let Some(handle) = handle {
+            let _ = handle.await;
+        }
+
+        if self.online.swap(false, Ordering::SeqCst) {
+            #[cfg(feature = "opentelemetry")]
+            self.metrics.online.record(
+                0,
+                &[
+                    KeyValue::new("uin", self.uin()),
+                    KeyValue::new("reason", "shutdown"),
+                ],
+            );
+            self.emit(BotOffline {
+                reason: OfflineReason::Shutdown,
+            });
+        }
+    }
+
+    fn handle_network_disconnect(&self, generation: u64, reason: DisconnectReason) {
+        self.cancel_sso_heartbeat();
+        if self.online.swap(false, Ordering::SeqCst) {
+            warn!(generation, ?reason, "bot offline due to network disconnect");
+            #[cfg(feature = "opentelemetry")]
+            self.metrics.online.record(
+                0,
+                &[
+                    KeyValue::new("uin", self.uin()),
+                    KeyValue::new("reason", "disconnected"),
+                ],
+            );
             self.emit(BotOffline {
                 reason: OfflineReason::Network,
             });
         }
-        self.service.packet.fail_pending();
-        was_online
     }
 
-    async fn restore_online(&self, was_online: bool) {
-        if !was_online {
+    async fn handle_reconnected(&self, generation: u64) {
+        if !self.desired_online.load(Ordering::SeqCst) {
             return;
         }
         if !self.can_fast_login() {
+            self.set_desired_online(false);
             self.emit(SessionExpired {
                 msg: "session missing after reconnect".to_string(),
             });
             return;
         }
-        if let Err(e) = self.online().await {
-            error!(err = %e, "register after reconnect failed");
-            self.emit(SessionExpired { msg: e.to_string() });
+
+        match self.try_online().await {
+            Ok(()) => {
+                info!(generation, "bot restored online after reconnect");
+            }
+            Err(RegisterError::Transport(e)) => {
+                warn!(
+                    generation,
+                    err = %e,
+                    "register after reconnect failed due to transport error"
+                );
+                if self.desired_online.load(Ordering::SeqCst)
+                    && !self.shutdown.is_cancelled()
+                    && self.service.packet.state() == ConnState::Connected
+                {
+                    self.service
+                        .packet
+                        .force_reconnect("restore_online transport error");
+                }
+            }
+            Err(RegisterError::Rejected(msg)) => {
+                error!(generation, msg = %msg, "register after reconnect rejected");
+                self.set_desired_online(false);
+                self.emit(SessionExpired { msg });
+            }
         }
     }
 }
 
-async fn reconnect_loop(weak: Weak<Bot>) {
+async fn supervisor_loop(
+    weak: Weak<Bot>,
+    mut conn_events: mpsc::Receiver<ConnEvent>,
+    shutdown: CancellationToken,
+) {
     loop {
-        let Some(bot) = weak.upgrade() else {
-            return;
+        let event = tokio::select! {
+            _ = shutdown.cancelled() => break,
+            ev = conn_events.recv() => match ev {
+                Some(ev) => ev,
+                None => break,
+            },
         };
-        let closed = bot.service.packet.closed_token().await;
-        drop(bot);
-        closed.cancelled().await;
 
         let Some(bot) = weak.upgrade() else {
-            return;
+            break;
         };
-        let was_online = bot.handle_disconnect();
-        drop(bot);
 
-        let mut attempt = 0u32;
-        loop {
-            time::sleep(reconnect_delay(attempt)).await;
-            let Some(bot) = weak.upgrade() else {
-                return;
-            };
-            match bot.service.packet.replace_network().await {
-                Ok(()) => {
-                    info!(attempt, "tcp reconnected");
-                    drop(bot);
+        match event {
+            ConnEvent::Disconnected { generation, reason } => {
+                if matches!(reason, DisconnectReason::Shutdown) {
                     break;
                 }
-                Err(e) => {
-                    warn!(err = %e, attempt, "tcp reconnect failed");
-                    attempt = attempt.saturating_add(1);
+                bot.handle_network_disconnect(generation, reason);
+            }
+            ConnEvent::Connected { generation } => {
+                tokio::select! {
+                    _ = shutdown.cancelled() => break,
+                    _ = bot.handle_reconnected(generation) => {}
                 }
             }
         }
-
-        let Some(bot) = weak.upgrade() else {
-            return;
-        };
-        bot.restore_online(was_online).await;
     }
 }
 
 impl Drop for Bot {
     fn drop(&mut self) {
-        for task in self.tasks.iter() {
-            task.value().abort();
-        }
+        self.cancel_sso_heartbeat();
+        self.shutdown.cancel();
+        self.service.packet.trigger_shutdown();
         self.set_online(
             false,
             #[cfg(feature = "opentelemetry")]
             Some("exited".to_string()),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+
+    use futures_util::{SinkExt, StreamExt};
+    use koura_proto::{
+        service::v2::KickNtReq,
+        system::v2::{RegisterResponse, SsoSyncInfoResponse},
+    };
+    use prost::Message;
+    use tokio::{
+        net::{TcpListener, TcpStream},
+        sync::{Notify, mpsc},
+        time,
+    };
+    use tokio_util::codec::Framed;
+
+    use super::Bot;
+    use crate::{
+        common::{
+            App,
+            network::{LengthCodec, Packet},
+            packet::{
+                ConnState,
+                test_support::{
+                    NoopSign, decode_client_sso_frame, encode_server_sso_frame, test_app_info,
+                    test_config, test_session_with_sigs,
+                },
+            },
+        },
+        event::{BotOffline, BotOnline, KickEvent, OfflineReason, SessionExpired},
+    };
+
+    async fn reply_register(
+        framed: &mut Framed<TcpStream, LengthCodec>,
+        d2_key: &[u8; 16],
+        msg: &str,
+    ) {
+        let p = framed.next().await.unwrap().unwrap();
+        let (seq, cmd, _) = decode_client_sso_frame(p.0, d2_key).unwrap();
+        assert_eq!(cmd, "trpc.msg.register_proxy.RegisterProxy.SsoInfoSync");
+        let resp = SsoSyncInfoResponse {
+            register_response: Some(RegisterResponse {
+                msg: Some(msg.to_string()),
+            }),
+        }
+        .encode_to_vec();
+        framed
+            .send(Packet(encode_server_sso_frame(seq, &cmd, &resp)))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn kick_stops_reconnect_and_emits_kick_offline() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let session = test_session_with_sigs();
+        let d2_key = session.wlogin_sigs.load().d2_key;
+
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted_srv = accepted.clone();
+        let ready_to_kick = Arc::new(Notify::new());
+        let ready_to_kick_srv = ready_to_kick.clone();
+
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            accepted_srv.fetch_add(1, Ordering::SeqCst);
+            let mut framed = Framed::new(socket, LengthCodec);
+            reply_register(&mut framed, &d2_key, "register success").await;
+
+            ready_to_kick_srv.notified().await;
+            let kick_body = KickNtReq {
+                tips_title: Some("下线通知".to_string()),
+                tips_info: Some("账号在其他设备登录".to_string()),
+                ..Default::default()
+            }
+            .encode_to_vec();
+            framed
+                .send(Packet(encode_server_sso_frame(
+                    0,
+                    "trpc.qq_new_tech.status_svc.StatusService.KickNT",
+                    &kick_body,
+                )))
+                .await
+                .unwrap();
+            drop(framed);
+
+            assert!(
+                time::timeout(Duration::from_millis(200), listener.accept())
+                    .await
+                    .is_err(),
+                "bot must not reconnect after KickNT"
+            );
+        });
+
+        let (offline_tx, mut offline_rx) = mpsc::unbounded_channel();
+        let (kick_tx, mut kick_rx) = mpsc::unbounded_channel();
+
+        let app = App::new()
+            .on_offline(move |_, ev: BotOffline| {
+                let tx = offline_tx.clone();
+                async move {
+                    let _ = tx.send(ev.reason);
+                    Ok::<(), anyhow::Error>(())
+                }
+            })
+            .on::<KickEvent, _, _, anyhow::Error>(move |_, ev| {
+                let tx = kick_tx.clone();
+                async move {
+                    let _ = tx.send(ev);
+                    Ok(())
+                }
+            });
+
+        let bot = Bot::builder(test_app_info())
+            .session(session)
+            .sign_provider(Box::new(NoopSign))
+            .app(app)
+            .network_config(test_config(addr))
+            .run()
+            .await
+            .unwrap();
+
+        bot.online().await.unwrap();
+        ready_to_kick.notify_one();
+
+        let kick_ev = time::timeout(Duration::from_secs(1), kick_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(kick_ev.title, "下线通知");
+
+        assert!(matches!(
+            time::timeout(Duration::from_secs(1), offline_rx.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            OfflineReason::Kick { ref title, ref message }
+                if title == "下线通知" && message == "账号在其他设备登录"
+        ));
+        assert!(
+            time::timeout(Duration::from_millis(150), offline_rx.recv())
+                .await
+                .is_err(),
+            "unexpected duplicate BotOffline"
+        );
+
+        assert!(!bot.online.load(Ordering::SeqCst));
+        assert!(!bot.desired_online.load(Ordering::SeqCst));
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+
+        bot.shutdown().await;
+        assert_eq!(bot.service.packet.state(), ConnState::Closed);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn restore_online_retries_on_transport_error_and_stops_on_rejection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let session = test_session_with_sigs();
+        let d2_key = session.wlogin_sigs.load().d2_key;
+
+        let server = tokio::spawn(async move {
+            // Conn 1: register ok -> drop.
+            let mut f1 = Framed::new(listener.accept().await.unwrap().0, LengthCodec);
+            reply_register(&mut f1, &d2_key, "register success").await;
+            time::sleep(Duration::from_millis(30)).await;
+            drop(f1);
+
+            // Conn 2: drop during register (transient transport error).
+            let mut f2 = Framed::new(listener.accept().await.unwrap().0, LengthCodec);
+            let _ = f2.next().await.unwrap().unwrap();
+            drop(f2);
+
+            // Conn 3: register ok -> drop again.
+            let mut f3 = Framed::new(listener.accept().await.unwrap().0, LengthCodec);
+            reply_register(&mut f3, &d2_key, "register success").await;
+            time::sleep(Duration::from_millis(30)).await;
+            drop(f3);
+
+            // Conn 4: server rejects -> must emit SessionExpired.
+            let mut f4 = Framed::new(listener.accept().await.unwrap().0, LengthCodec);
+            reply_register(&mut f4, &d2_key, "ticket expired").await;
+            let _ = f4.next().await;
+        });
+
+        let (online_tx, mut online_rx) = mpsc::unbounded_channel();
+        let (expired_tx, mut expired_rx) = mpsc::unbounded_channel();
+
+        let app = App::new()
+            .on_online(move |_, _: BotOnline| {
+                let tx = online_tx.clone();
+                async move {
+                    let _ = tx.send(());
+                    Ok::<(), anyhow::Error>(())
+                }
+            })
+            .on_session_expired(move |_, ev: SessionExpired| {
+                let tx = expired_tx.clone();
+                async move {
+                    let _ = tx.send(ev.msg);
+                    Ok::<(), anyhow::Error>(())
+                }
+            });
+
+        let bot = Bot::builder(test_app_info())
+            .session(session)
+            .sign_provider(Box::new(NoopSign))
+            .app(app)
+            .network_config(test_config(addr))
+            .run()
+            .await
+            .unwrap();
+
+        bot.online().await.unwrap();
+        time::timeout(Duration::from_secs(1), online_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Conn 2 failed transiently -> Conn 3 restores online without SessionExpired.
+        time::timeout(Duration::from_secs(2), online_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Conn 4 rejects -> SessionExpired fires and clears desired_online.
+        let expired_msg = time::timeout(Duration::from_secs(2), expired_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(expired_msg, "ticket expired");
+        assert!(!bot.desired_online.load(Ordering::SeqCst));
+        assert!(!bot.online.load(Ordering::SeqCst));
+
+        bot.shutdown().await;
+        server.await.unwrap();
     }
 }

@@ -1,4 +1,4 @@
-use std::{collections::HashMap, time::Duration};
+use std::collections::HashMap;
 
 use bytes::Bytes;
 use koura_macros::command;
@@ -7,14 +7,17 @@ use koura_proto::system::v2::{
     SsoC2cSyncInfo, SsoInfoSyncRequest, SsoSyncInfoResponse,
 };
 use prost::Message;
-use tokio::time;
-use tracing::error;
 
 use crate::{
     common::{AppInfo, Bot, Protocol, Session},
     event::BotOnline,
     service::{EncryptType, Metadata, RequestType, ServiceContext, ServiceRequest},
 };
+
+pub(crate) enum RegisterError {
+    Transport(anyhow::Error),
+    Rejected(String),
+}
 
 #[command("trpc.msg.register_proxy.RegisterProxy.SsoInfoSync")]
 pub(crate) struct InfoSyncReq;
@@ -106,33 +109,43 @@ impl ServiceContext {
 }
 
 impl Bot {
-    pub async fn online(&self) -> anyhow::Result<()> {
-        let resp = self.service.register().await?;
+    pub(crate) async fn try_online(&self) -> Result<(), RegisterError> {
+        let resp = self
+            .service
+            .register()
+            .await
+            .map_err(RegisterError::Transport)?;
+
         if resp.message == "register success" {
+            if self.is_shutting_down() {
+                return Err(RegisterError::Rejected(
+                    "bot shutdown during register".to_string(),
+                ));
+            }
             self.set_online(
                 true,
                 #[cfg(feature = "opentelemetry")]
                 Some(resp.message),
             );
-            let service = self.service.clone();
-
-            let handle = tokio::spawn(async move {
-                let mut interval = time::interval(Duration::from_secs(270));
-                interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
-                loop {
-                    interval.tick().await;
-                    if let Err(e) = service.sso_heartbeat().await {
-                        error!("sso heartbeat failed: {}", e);
-                    }
-                }
-            });
-            self.abort_task("sso_heartbeat");
-            self.tasks.insert("sso_heartbeat".to_string(), handle);
+            self.start_sso_heartbeat();
             self.emit(BotOnline);
-
             Ok(())
         } else {
-            Err(anyhow::anyhow!("online failed: {}", resp.message))
+            Err(RegisterError::Rejected(resp.message))
+        }
+    }
+
+    pub async fn online(&self) -> anyhow::Result<()> {
+        match self.try_online().await {
+            Ok(()) => {
+                self.set_desired_online(true);
+                Ok(())
+            }
+            Err(RegisterError::Transport(err)) => Err(err),
+            Err(RegisterError::Rejected(msg)) => {
+                self.set_desired_online(false);
+                Err(anyhow::anyhow!("online failed: {msg}"))
+            }
         }
     }
 }
