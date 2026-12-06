@@ -11,13 +11,11 @@ use prost::Message;
 use tracing::{error, info, warn};
 
 use crate::{
-    common::{
-        Bot, ConnState, DisconnectReason, SessionData, SsoAuth,
-        session::LoginState,
-    },
+    common::{Bot, ConnState, DisconnectReason, SessionData, SsoAuth},
     event::{BotOffline, KickEvent, OfflineReason, SessionExpired, SessionUpdated},
     plugin::{Plugin, PluginBuilder, PluginValidateContext},
     service::login::{RegisterError, try_online},
+    utils::crypto::ecdh::EcdhClient,
 };
 
 pub const KICK_NT_COMMAND: &str = "trpc.qq_new_tech.status_svc.StatusService.KickNT";
@@ -113,7 +111,7 @@ pub struct SessionManager {
     data: ArcSwap<SessionData>,
     sso_auth: Arc<ArcSwap<SsoAuth>>,
     write_lock: StdMutex<()>,
-    login_state: LoginState,
+    ecdh: EcdhClient,
     online: AtomicBool,
     desired_online: AtomicBool,
     online_epoch: AtomicU64,
@@ -128,7 +126,7 @@ impl SessionManager {
             data: ArcSwap::from_pointee(data),
             sso_auth,
             write_lock: StdMutex::new(()),
-            login_state: LoginState::new(),
+            ecdh: EcdhClient::new(),
             online: AtomicBool::new(false),
             desired_online: AtomicBool::new(false),
             online_epoch: AtomicU64::new(0),
@@ -175,13 +173,12 @@ impl SessionManager {
         self.data.load().can_fast_login()
     }
 
-    /// Clears account profile, login credentials, and ephemeral login handshake state while
-    /// preserving device identity, and syncs `SsoAuth`.
+    /// Clears account profile and login credentials while preserving device identity, and syncs
+    /// `SsoAuth`.
     pub fn reset(&self) -> Arc<SessionData> {
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut next = (**self.data.load()).clone();
         next.clear_credentials();
-        self.login_state.reset();
         let next_auth = Arc::new(next.to_sso_auth());
         let next_data = Arc::new(next);
         self.data.store(next_data.clone());
@@ -198,8 +195,8 @@ impl SessionManager {
         snapshot
     }
 
-    pub(crate) fn login_state(&self) -> &LoginState {
-        &self.login_state
+    pub(crate) fn ecdh(&self) -> &EcdhClient {
+        &self.ecdh
     }
 
     /// Atomically mutates [`SessionData`] and syncs the projected [`SsoAuth`].
@@ -477,7 +474,7 @@ mod tests {
     }
 
     #[test]
-    fn reset_clears_credentials_and_login_state_but_keeps_device() {
+    fn reset_clears_credentials_but_keeps_device() {
         let initial = SessionData::new();
         let guid = initial.device.guid;
         let device_name = initial.device.device_name.clone();
@@ -492,9 +489,6 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        manager.login_state().update_flow(|flow| {
-            flow.tlv104 = Bytes::from_static(b"temp104");
-        });
 
         let after_reset = manager.reset();
         assert_eq!(after_reset.device.guid, guid);
@@ -502,7 +496,6 @@ mod tests {
         assert_eq!(after_reset.uin(), 0);
         assert!(after_reset.uid().is_empty());
         assert!(!manager.can_fast_login());
-        assert!(manager.login_state().flow_snapshot().tlv104.is_empty());
 
         let auth = manager.sso_auth_store().load();
         assert_eq!(auth.uin, 0);

@@ -59,14 +59,14 @@ impl ServiceRequest for TransEmpReq12 {
             self.qr_sig.as_ref(),
             env.app_info,
             &snapshot,
-            manager.login_state().p256(),
+            manager.ecdh(),
         ))
     }
 
     fn decode(data: Bytes, env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
         let manager = require_session_manager_from_ext(env.extensions)?;
         let snapshot = manager.snapshot();
-        let (_, wtlogin_data) = parse(data, &snapshot.sigs, manager.login_state().p256())?;
+        let (_, wtlogin_data) = parse(data, &snapshot.sigs, manager.ecdh())?;
         let (command, trans_emp_data) = parse_code2d_packet(wtlogin_data, &snapshot.sigs.st_key)?;
 
         let mut reader = Reader::new(trans_emp_data);
@@ -134,14 +134,14 @@ impl ServiceRequest for TransEmpReq31 {
             self.qrcode_size,
             env.app_info,
             &snapshot,
-            manager.login_state().p256(),
+            manager.ecdh(),
         ))
     }
 
     fn decode(data: Bytes, env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
         let manager = require_session_manager_from_ext(env.extensions)?;
         let snapshot = manager.snapshot();
-        let (_, wtlogin_data) = parse(data, &snapshot.sigs, manager.login_state().p256())?;
+        let (_, wtlogin_data) = parse(data, &snapshot.sigs, manager.ecdh())?;
         let (command, trans_emp_data) = parse_code2d_packet(wtlogin_data, &snapshot.sigs.st_key)?;
 
         let mut reader = Reader::new(trans_emp_data);

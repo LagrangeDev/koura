@@ -40,21 +40,9 @@ pub enum LoginState {
     Unknown = 240,
 }
 
-#[allow(dead_code)]
-#[derive(Debug, Clone)]
-pub(crate) enum LoginReqKind {
-    Qrcode,
-    Tgtgt { password: String },
-    Captcha { ticket: String },
-    FetchSmsCode,
-    SubmitSmsCode { code: String },
-}
-
 #[command("wtlogin.login")]
 #[derive(Debug, Clone)]
-pub(crate) struct LoginReq {
-    pub(crate) kind: LoginReqKind,
-}
+pub(crate) struct LoginReq;
 
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
@@ -69,52 +57,21 @@ impl ServiceRequest for LoginReq {
     const METADATA: Metadata = Metadata {
         encrypt_type: EncryptType::Empty,
         request_type: RequestType::D2Auth,
-        support_protocols: Protocol::all(),
+        support_protocols: Protocol::PC,
     };
 
     fn encode(self, env: &PacketEnv<'_>) -> anyhow::Result<Bytes> {
         let manager = require_session_manager_from_ext(env.extensions)?;
         let snapshot = manager.snapshot();
-        let ecdh = manager.login_state().p256();
-        let data = match (self.kind, env.app_info.protocol) {
-            (LoginReqKind::Qrcode, protocol) if Protocol::PC.contains(protocol) => {
-                wt_login::build_oicq_09(env.app_info, &snapshot, ecdh)
-            }
-            (LoginReqKind::Tgtgt { password }, protocol)
-                if Protocol::ANDROID.contains(protocol) =>
-            {
-                wt_login::build_oicq_09_android(
-                    password.as_str(),
-                    &[],
-                    &[],
-                    env.app_info,
-                    &snapshot,
-                    ecdh,
-                )
-            }
-            (LoginReqKind::Captcha { ticket }, protocol)
-                if Protocol::ANDROID.contains(protocol) =>
-            {
-                let flow = manager.login_state().flow_snapshot();
-                wt_login::build_oicq_02_android(
-                    ticket.as_str(),
-                    &[],
-                    &[],
-                    env.app_info,
-                    &snapshot,
-                    &flow,
-                    ecdh,
-                )
-            }
-            _ => unimplemented!(),
-        };
+        let ecdh = manager.ecdh();
+        let data = wt_login::build_oicq_09(env.app_info, &snapshot, ecdh);
         Ok(data)
     }
 
     fn decode(data: Bytes, env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
         let manager = require_session_manager_from_ext(env.extensions)?;
         let snapshot = manager.snapshot();
-        let (cmd, data) = wt_login::parse(data, &snapshot.sigs, manager.login_state().p256())?;
+        let (cmd, data) = wt_login::parse(data, &snapshot.sigs, manager.ecdh())?;
         if cmd != 0x810 {
             anyhow::bail!("unexpected command in login response")
         }
@@ -158,10 +115,7 @@ impl ServiceRequest for LoginReq {
 }
 
 pub(super) async fn qrcode_login(ctx: &ServiceContext) -> anyhow::Result<LoginResp> {
-    ctx.send_request(LoginReq {
-        kind: LoginReqKind::Qrcode,
-    })
-    .await
+    ctx.send_request(LoginReq).await
 }
 
 pub(super) async fn bot_qrcode_login(bot: &Bot) -> anyhow::Result<()> {
