@@ -31,7 +31,7 @@ impl<'a> Tlv<'a> {
             writer.write_i16(command);
             perfixed = true;
         }
-        writer.skip(2);
+        writer.write_zeros(2);
 
         Tlv {
             writer,
@@ -46,7 +46,7 @@ impl<'a> Tlv<'a> {
         let buf = self.writer.as_mut();
         let count_offset = if self.perfixed { 2 } else { 0 };
         BigEndian::write_u16(&mut buf[count_offset..count_offset + 2], self.count as u16);
-        self.writer.to_bytes()
+        self.writer.into_bytes()
     }
 
     #[tlv(0x01)]
@@ -397,7 +397,7 @@ impl<'a> Tlv<'a> {
             .write_u32(Timestamp::now().as_second() as u32)
             .write_bytes(rand_seed);
 
-        let encrypted = tea::encrypt(data.to_bytes(), &session.device.guid);
+        let encrypted = tea::encrypt(&data, &session.device.guid);
         writer.write_bytes(encrypted);
     }
 
@@ -515,7 +515,7 @@ pub(crate) struct TlvQrCode<'a> {
 impl<'a> TlvQrCode<'a> {
     pub(crate) fn new(app_info: &'a AppInfo, session: &'a SessionData) -> Self {
         let mut writer = Writer::with_capacity(300);
-        writer.skip(2);
+        writer.write_zeros(2);
         Self {
             writer,
             count: 0,
@@ -527,7 +527,7 @@ impl<'a> TlvQrCode<'a> {
     pub(crate) fn pack(mut self) -> Bytes {
         let buf = self.writer.as_mut();
         BigEndian::write_u16(&mut buf[0..2], self.count as u16);
-        self.writer.to_bytes()
+        self.writer.into_bytes()
     }
 
     #[tlv(0x02)]

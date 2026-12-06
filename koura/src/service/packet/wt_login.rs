@@ -66,7 +66,7 @@ pub(crate) fn build_trans_emp_31(
         .tlv66()
         .tlvd1();
     writer.write_bytes(tlvs.pack());
-    let body = writer.to_bytes();
+    let body = writer.into_bytes();
 
     build_code2d_packet(
         0x31,
@@ -97,7 +97,7 @@ pub(crate) fn build_trans_emp_12(
         .write_u8(0)
         .write_bytes_with_prefix(Prefix::U16, false, [])
         .write_u16(0); // tlv count=0
-    let body = writer.to_bytes();
+    let body = writer.into_bytes();
     build_code2d_packet(
         0x12,
         body,
@@ -197,7 +197,7 @@ pub(crate) fn build_packet(
             build_encrypt_head(w, use_wt_session, wlogin_sigs, ecdh);
             w.write_bytes(cipher).write_u8(3);
         });
-    writer.to_bytes()
+    writer.into_bytes()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -227,7 +227,7 @@ pub(crate) fn build_code2d_packet(
                 .write_bytes(tlv)
                 .write_u8(3);
         });
-    let req_body = writer.to_bytes();
+    let req_body = writer.into_bytes();
 
     let req_span = if encrypt {
         tea::encrypt(req_body, &wlogin_sigs.st_key)
@@ -252,7 +252,7 @@ pub(crate) fn build_code2d_packet(
         )
         .write_bytes_with_prefix(Prefix::U8, false, []) // rollback
         .write_bytes(req_span);
-    let body = writer.to_bytes();
+    let body = writer.into_bytes();
 
     build_packet(
         0x812,

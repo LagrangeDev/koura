@@ -75,7 +75,7 @@ pub fn generate_tlv547(tlv546: &[u8]) -> Result<Bytes, PowError> {
         .write_bytes_with_prefix(Prefix::U16, false, dst.as_slice())
         .write_i32(elapsed)
         .write_i32(cnt);
-    let data = writer.to_bytes();
+    let data = writer.into_bytes();
     Ok(data)
 }
 
