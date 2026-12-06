@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use ahash::AHashMap;
 use bytes::Bytes;
 use koura_macros::command;
@@ -8,12 +6,11 @@ use prost::Message;
 use strum::FromRepr;
 
 use crate::{
-    common::{Bot, Protocol, Session},
-    event::SessionUpdated,
-    plugin::session::require_bot_session,
+    common::{Bot, Protocol},
+    plugin::session::require_bot_session_manager,
     service::{
         EncryptType, Metadata, PacketEnv, RequestType, ServiceContext, ServiceRequest,
-        login::require_session,
+        login::require_session_manager_from_ext,
         packet::{tlv::decode_tlv, wt_login},
     },
     utils::{
@@ -57,7 +54,6 @@ pub(crate) enum LoginReqKind {
 #[derive(Debug, Clone)]
 pub(crate) struct LoginReq {
     pub(crate) kind: LoginReqKind,
-    pub(crate) session: Arc<Session>,
 }
 
 #[allow(dead_code)]
@@ -69,7 +65,7 @@ pub(crate) struct LoginResp {
 }
 
 impl ServiceRequest for LoginReq {
-    type Response = Bytes;
+    type Response = LoginResp;
     const METADATA: Metadata = Metadata {
         encrypt_type: EncryptType::Empty,
         request_type: RequestType::D2Auth,
@@ -77,9 +73,12 @@ impl ServiceRequest for LoginReq {
     };
 
     fn encode(self, env: &PacketEnv<'_>) -> anyhow::Result<Bytes> {
+        let manager = require_session_manager_from_ext(env.extensions)?;
+        let snapshot = manager.snapshot();
+        let ecdh = manager.login_state().p256();
         let data = match (self.kind, env.app_info.protocol) {
             (LoginReqKind::Qrcode, protocol) if Protocol::PC.contains(protocol) => {
-                wt_login::build_oicq_09(env.app_info, &self.session)
+                wt_login::build_oicq_09(env.app_info, &snapshot, ecdh)
             }
             (LoginReqKind::Tgtgt { password }, protocol)
                 if Protocol::ANDROID.contains(protocol) =>
@@ -89,18 +88,22 @@ impl ServiceRequest for LoginReq {
                     &[],
                     &[],
                     env.app_info,
-                    &self.session,
+                    &snapshot,
+                    ecdh,
                 )
             }
             (LoginReqKind::Captcha { ticket }, protocol)
                 if Protocol::ANDROID.contains(protocol) =>
             {
+                let flow = manager.login_state().flow_snapshot();
                 wt_login::build_oicq_02_android(
                     ticket.as_str(),
                     &[],
                     &[],
                     env.app_info,
-                    &self.session,
+                    &snapshot,
+                    &flow,
+                    ecdh,
                 )
             }
             _ => unimplemented!(),
@@ -108,83 +111,77 @@ impl ServiceRequest for LoginReq {
         Ok(data)
     }
 
-    fn decode(data: Bytes, _env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
-        Ok(data)
-    }
-}
+    fn decode(data: Bytes, env: &PacketEnv<'_>) -> anyhow::Result<Self::Response> {
+        let manager = require_session_manager_from_ext(env.extensions)?;
+        let snapshot = manager.snapshot();
+        let (cmd, data) = wt_login::parse(data, &snapshot.sigs, manager.login_state().p256())?;
+        if cmd != 0x810 {
+            anyhow::bail!("unexpected command in login response")
+        }
 
-fn parse_login_resp(data: Bytes, session: &Session) -> anyhow::Result<LoginResp> {
-    let (cmd, data) = wt_login::parse(data, session)?;
-    if cmd != 0x810 {
-        anyhow::bail!("unexpected command in login response")
-    }
+        let mut reader = Reader::new(data);
+        let _ = reader.read_u16()?; // internal cmd
+        let state = reader.read_u8()?;
+        let mut tlvs = decode_tlv(&mut reader)?;
 
-    let mut reader = Reader::new(data);
-    let _ = reader.read_u16()?; // internal cmd
-    let state = reader.read_u8()?;
-    let mut tlvs = decode_tlv(&mut reader)?;
-
-    match state {
-        0 => {
-            if let Some(tgtgt) = tlvs.get(&0x119).cloned() {
-                let decrypted = tea::decrypt(tgtgt, &session.wlogin_sigs.load().tgtgt_key);
-                let mut tlv_reader = Reader::new(decrypted);
-                let tlv119s = decode_tlv(&mut tlv_reader)?;
-                for (k, v) in tlv119s {
-                    tlvs.insert(k, v);
+        match state {
+            0 => {
+                if let Some(tgtgt) = tlvs.get(&0x119).cloned() {
+                    let decrypted = tea::decrypt(tgtgt, &snapshot.sigs.tgtgt_key);
+                    let mut tlv_reader = Reader::new(decrypted);
+                    let tlv119s = decode_tlv(&mut tlv_reader)?;
+                    for (k, v) in tlv119s {
+                        tlvs.insert(k, v);
+                    }
                 }
-            };
+            }
+            _ => {
+                if let Some(error_tlv) = tlvs.get(&0x146).cloned() {
+                    let mut err_reader = Reader::new(error_tlv);
+                    let _ = err_reader.read_u32()?;
+                    let title = err_reader.read_string_with_prefix(Prefix::U16, false)?;
+                    let message = err_reader.read_string_with_prefix(Prefix::U16, false)?;
+                    anyhow::bail!("login failed: [0x{:02x}]{}:{}", state, title, message);
+                } else {
+                    anyhow::bail!("login failed: unknown error")
+                }
+            }
         }
-        _ => {
-            if let Some(error_tlv) = tlvs.get(&0x146).cloned() {
-                let mut err_reader = Reader::new(error_tlv);
-                let _ = err_reader.read_u32()?;
-                let title = err_reader.read_string_with_prefix(Prefix::U16, false)?;
-                let message = err_reader.read_string_with_prefix(Prefix::U16, false)?;
-                anyhow::bail!("login failed: [0x{:02x}]{}:{}", state, title, message);
-            } else {
-                anyhow::bail!("login failed: unknown error")
-            };
-        }
-    };
 
-    Ok(LoginResp {
-        ret_code: state,
-        state: LoginState::from_repr(state)
-            .ok_or_else(|| anyhow::anyhow!("unexpected state in login response"))?,
-        tlvs,
-    })
+        Ok(LoginResp {
+            ret_code: state,
+            state: LoginState::from_repr(state)
+                .ok_or_else(|| anyhow::anyhow!("unexpected state in login response"))?,
+            tlvs,
+        })
+    }
 }
 
 pub(super) async fn qrcode_login(ctx: &ServiceContext) -> anyhow::Result<LoginResp> {
-    let session = require_session(ctx)?.clone();
-    let raw = ctx
-        .send_request(LoginReq {
-            kind: LoginReqKind::Qrcode,
-            session: session.clone(),
-        })
-        .await?;
-    parse_login_resp(raw, &session)
+    ctx.send_request(LoginReq {
+        kind: LoginReqKind::Qrcode,
+    })
+    .await
 }
 
 pub(super) async fn bot_qrcode_login(bot: &Bot) -> anyhow::Result<()> {
-    let session = require_bot_session(bot)?.clone();
+    let manager = require_bot_session_manager(bot)?;
     let mut resp = qrcode_login(bot.service()).await?;
 
     let bot_info_data = resp.tlvs.remove(&0x11A);
     let login_resp_data = resp.tlvs.remove(&0x543);
 
-    session.update_bot_info(|info| {
-        if let Some(data) = &bot_info_data {
-            let mut reader = Reader::new(data.clone());
+    manager.commit(bot, |data| {
+        if let Some(raw) = bot_info_data {
+            let mut reader = Reader::new(raw);
             let _face_id = reader.read_u16()?;
-            info.age = reader.read_u8()?;
-            info.gender = reader.read_u8()?;
-            info.name = reader.read_string_with_prefix(Prefix::U8, false)?;
+            data.account.age = reader.read_u8()?;
+            data.account.gender = reader.read_u8()?;
+            data.account.name = reader.read_string_with_prefix(Prefix::U8, false)?;
         }
-        if let Some(data) = &login_resp_data {
-            let resp = ThirdPartyLoginResponse::decode(data.clone())?;
-            info.uid = resp
+        if let Some(raw) = login_resp_data {
+            let login_resp = ThirdPartyLoginResponse::decode(raw)?;
+            data.account.uid = login_resp
                 .common_info
                 .unwrap_or_default()
                 .rsp_nt
@@ -192,30 +189,28 @@ pub(super) async fn bot_qrcode_login(bot: &Bot) -> anyhow::Result<()> {
                 .uid
                 .unwrap_or_default()
                 .to_owned();
-        };
-        Ok(())
-    })?;
+        }
 
-    session.update_wlogin_sigs(|sigs| {
-        for (code, value) in &resp.tlvs {
+        let sigs = &mut data.sigs;
+        for (code, value) in resp.tlvs {
             match code {
-                0x103 => sigs.st_web = value.clone(),
-                0x143 => sigs.d2 = value.clone(),
-                0x108 => sigs.ksid = value.clone(),
-                0x10A => sigs.a2 = value.clone(),
+                0x103 => sigs.st_web = value,
+                0x143 => sigs.d2 = value,
+                0x108 => sigs.ksid = value,
+                0x10A => sigs.a2 = value,
                 0x10C => sigs.a1_key = value.as_ref().try_into()?,
                 0x10D => sigs.a2_key = value.as_ref().try_into()?,
                 0x10E => sigs.st_key = value.as_ref().try_into()?,
-                0x114 => sigs.st = value.clone(),
-                0x120 => sigs.s_key = value.clone(),
-                0x133 => sigs.wt_session_ticket = value.clone(),
+                0x114 => sigs.st = value,
+                0x120 => sigs.s_key = value,
+                0x133 => sigs.wt_session_ticket = value,
                 0x134 => sigs.wt_session_ticket_key = value.as_ref().try_into()?,
                 0x305 => sigs.d2_key = value.as_ref().try_into()?,
-                0x106 => sigs.a1 = value.clone(),
-                0x16A => sigs.no_pic_sig = value.clone(),
-                0x16D => sigs.super_key = value.clone(),
+                0x106 => sigs.a1 = value,
+                0x16A => sigs.no_pic_sig = value,
+                0x16D => sigs.super_key = value,
                 0x512 => {
-                    let mut reader = Reader::new(value.clone());
+                    let mut reader = Reader::new(value);
                     let domain_count = reader.read_i16()?;
                     for _ in 0..domain_count {
                         let domain = reader.read_string_with_prefix(Prefix::U16, false)?;
@@ -225,11 +220,10 @@ pub(super) async fn bot_qrcode_login(bot: &Bot) -> anyhow::Result<()> {
                     }
                 }
                 _ => {}
-            };
+            }
         }
         Ok(())
     })?;
 
-    bot.emit(SessionUpdated { session });
     Ok(())
 }

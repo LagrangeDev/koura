@@ -31,7 +31,7 @@ use crate::{
     SsoAuth,
     event::EventContext,
     network::{LengthCodec, NetworkConfig, Packet, TcpConnector, reconnect_delay},
-    service::{Metadata, PacketEnv, SsoPacket},
+    service::{Metadata, SsoPacket},
 };
 
 const SEND_CHANNEL_CAPACITY: usize = 256;
@@ -563,11 +563,8 @@ impl PacketActor {
                         let _ = sender.send(Ok(pkt));
                     }
                     None => {
-                        let env = PacketEnv {
-                            app_info: self.app_info.deref(),
-                            auth: auth.as_ref(),
-                        };
-                        if let Err(e) = self.event.decode(pkt, &env) {
+                        if let Err(e) = self.event.decode(pkt, self.app_info.deref(), auth.as_ref())
+                        {
                             error!(err = ?e, "failed to decode packet");
                         }
                     }

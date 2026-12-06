@@ -92,6 +92,7 @@ impl ServiceContext {
         let env = PacketEnv {
             app_info: &self.app_info,
             auth: &auth,
+            extensions: &self.extensions,
         };
         let data = req.encode(&env)?;
         let seq = self.new_sequence();
@@ -135,6 +136,7 @@ impl ServiceContext {
         let resp_env = PacketEnv {
             app_info: &self.app_info,
             auth: &resp_auth,
+            extensions: &self.extensions,
         };
         S::decode(resp_sso_packet.data, &resp_env)
     }

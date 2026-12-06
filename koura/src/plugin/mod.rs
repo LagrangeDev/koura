@@ -13,7 +13,7 @@ pub use koura_core::plugin::{
 pub use message::MessagePlugin;
 pub use session::{SessionBotExt, SessionManager, SessionPlugin};
 
-use crate::common::Session;
+use crate::common::SessionData;
 
 /// Standard battery-included plugins for an NTQQ [`Bot`](crate::common::Bot):
 /// `SessionPlugin`, `CachePlugin`, `HighwayPlugin`, `MessagePlugin`, and `HeartbeatPlugin`.
@@ -38,7 +38,7 @@ impl StandardPlugins {
         Self { builder }
     }
 
-    pub fn session(self, session: Session) -> Self {
+    pub fn session(self, session: SessionData) -> Self {
         self.set(SessionPlugin::new(session))
     }
 

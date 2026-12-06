@@ -14,12 +14,13 @@ use strum::FromRepr;
 use thiserror::Error;
 
 pub use crate::utils::marker::CommandMarker;
-use crate::SsoAuth;
+use crate::{Extensions, SsoAuth};
 
 #[derive(Debug, Clone, Copy)]
 pub struct PacketEnv<'a> {
     pub app_info: &'a AppInfo,
     pub auth: &'a SsoAuth,
+    pub extensions: &'a Extensions,
 }
 
 #[derive(Debug, Error)]

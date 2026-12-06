@@ -30,7 +30,9 @@ use tracing_subscriber::{
 };
 
 async fn on_session_updated(_ctx: Context, msg: SessionUpdated) -> anyhow::Result<()> {
-    let _ = msg.session.save("./session.bin").await;
+    FileSessionStore::new("./session.bin")
+        .save(&msg.session)
+        .await?;
     println!("on_session_updated: uin: {}", msg.session.uin());
     Ok(())
 }
@@ -243,14 +245,8 @@ async fn main() -> anyhow::Result<()> {
             .init();
     }
 
-    let session_path = "session.bin";
-    let session = if let Ok(sess) = Session::load(session_path).await {
-        sess
-    } else {
-        let sess: Session = rand::random();
-        let _ = sess.save(session_path).await;
-        sess
-    };
+    let session_store = FileSessionStore::new("session.bin");
+    let session = session_store.load_or_init().await?;
 
     let app = App::new()
         .on_session_updated(on_session_updated)

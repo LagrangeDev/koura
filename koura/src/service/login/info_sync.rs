@@ -14,7 +14,7 @@ use crate::{
     plugin::{SessionBotExt, session::set_bot_desired_online},
     service::{
         EncryptType, Metadata, PacketEnv, RequestType, ServiceContext, ServiceRequest,
-        login::require_session,
+        login::require_session_manager,
     },
 };
 
@@ -104,7 +104,7 @@ impl ServiceRequest for InfoSyncReq {
 }
 
 pub(super) async fn register(ctx: &ServiceContext) -> anyhow::Result<InfoSyncResponse> {
-    let device_name = require_session(ctx)?.device_name.clone();
+    let device_name = require_session_manager(ctx)?.device_name();
     ctx.send_request(InfoSyncReq { device_name }).await
 }
 

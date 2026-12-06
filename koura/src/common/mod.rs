@@ -1,5 +1,5 @@
 mod cache;
-mod session;
+pub(crate) mod session;
 mod sign;
 
 use std::{fmt::Debug, future::Future};
@@ -10,7 +10,7 @@ pub use koura_core::{
     NetworkConfig, PacketError, SsoAuth, sign::DEFAULT_PC_CMD_LIST,
 };
 pub use koura_types::{AppInfo, Protocol, Sig, WtLoginSdkInfo, entity};
-pub use session::Session;
+pub use session::{AccountInfo, DeviceInfo, FileSessionStore, SessionData};
 pub use sign::{GenericSign, Sign, SignContext, SsoSecureInfo};
 
 use crate::{event::SessionUpdated, plugin::StandardPlugins};
@@ -20,8 +20,8 @@ pub trait BotBuilderExt: Sized {
     /// Mounts the default [`StandardPlugins`] bundle.
     fn standard_plugins(self) -> Self;
 
-    /// Mounts [`StandardPlugins`] configured with the given [`Session`].
-    fn with_session(self, session: Session) -> Self;
+    /// Mounts [`StandardPlugins`] configured with the given [`SessionData`].
+    fn with_session(self, session: SessionData) -> Self;
 }
 
 impl BotBuilderExt for BotBuilder {
@@ -29,7 +29,7 @@ impl BotBuilderExt for BotBuilder {
         self.plugins(StandardPlugins::new())
     }
 
-    fn with_session(self, session: Session) -> Self {
+    fn with_session(self, session: SessionData) -> Self {
         self.plugins(StandardPlugins::new().session(session))
     }
 }

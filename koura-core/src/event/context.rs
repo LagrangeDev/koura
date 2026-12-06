@@ -3,12 +3,12 @@ use std::{
     sync::{Arc, OnceLock, Weak},
 };
 
-use koura_types::Event;
+use koura_types::{AppInfo, Event};
 use tokio_util::task::TaskTracker;
 use tracing::trace;
 
 use crate::{
-    Bot, Extensions,
+    Bot, Extensions, SsoAuth,
     event::{EventBus, PushContext, PushRouter},
     service::{PacketEnv, SsoPacket},
 };
@@ -59,14 +59,24 @@ impl EventContext {
         self.bus.emit(bot, &self.tasks, event);
     }
 
-    pub(crate) fn decode(&self, packet: SsoPacket, env: &PacketEnv<'_>) -> anyhow::Result<()> {
+    pub(crate) fn decode(
+        &self,
+        packet: SsoPacket,
+        app_info: &AppInfo,
+        auth: &SsoAuth,
+    ) -> anyhow::Result<()> {
         let Some(bot) = self.bot.get().and_then(Weak::upgrade) else {
             trace!(command = %packet.command, "bot not bound, drop push packet");
             return Ok(());
         };
+        let env = PacketEnv {
+            app_info,
+            auth,
+            extensions: &self.extensions,
+        };
         let ctx = PushContext {
             packet: &packet,
-            env,
+            env: &env,
             bot: &bot,
             events: &self.bus,
             extensions: &self.extensions,

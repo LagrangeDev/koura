@@ -1,5 +1,4 @@
 #![allow(dead_code)]
-use std::ops::Deref;
 
 use byteorder::{BigEndian, ByteOrder};
 use bytes::Bytes;
@@ -7,11 +6,18 @@ use jiff::Timestamp;
 use thiserror::Error;
 
 use crate::{
-    common::{AppInfo, Session},
+    common::{
+        AppInfo, SessionData,
+        session::{LoginFlowState, WLoginSigs},
+    },
     service::packet::tlv::{Tlv, TlvQrCode},
     utils::{
         binary::{Prefix, Reader, ReaderError, Writer},
-        crypto::{ecdh::EcdhError, pow::generate_tlv548, tea},
+        crypto::{
+            ecdh::{EcdhClient, EcdhError},
+            pow::generate_tlv548,
+            tea,
+        },
     },
 };
 
@@ -42,7 +48,8 @@ pub(crate) fn build_trans_emp_31(
     unusual_sig: &[u8],
     qrcode_size: u32,
     app_info: &AppInfo,
-    session: &Session,
+    session: &SessionData,
+    ecdh: &EcdhClient,
 ) -> Bytes {
     let mut writer = Writer::with_capacity(1000);
     writer
@@ -74,11 +81,17 @@ pub(crate) fn build_trans_emp_31(
         false,
         app_info,
         session,
+        ecdh,
     )
 }
 
 /// poll qrcode
-pub(crate) fn build_trans_emp_12(qr_sig: &[u8], app_info: &AppInfo, session: &Session) -> Bytes {
+pub(crate) fn build_trans_emp_12(
+    qr_sig: &[u8],
+    app_info: &AppInfo,
+    session: &SessionData,
+    ecdh: &EcdhClient,
+) -> Bytes {
     let mut writer = Writer::with_capacity(300);
     writer
         .write_u16(0)
@@ -98,23 +111,25 @@ pub(crate) fn build_trans_emp_12(qr_sig: &[u8], app_info: &AppInfo, session: &Se
         false,
         app_info,
         session,
+        ecdh,
     )
 }
 
 /// VerifyCode
-pub(crate) fn build_qr_login_19(k: &[u8], app_info: &AppInfo, session: &Session) -> Bytes {
+pub(crate) fn build_qr_login_19(
+    k: &[u8],
+    app_info: &AppInfo,
+    session: &SessionData,
+    ecdh: &EcdhClient,
+) -> Bytes {
     let mut writer = Writer::with_capacity(300);
     writer
         .write_u16(0)
         .write_u32(app_info.app_id as u32)
         .write_u64(session.uin() as u64)
         .write_bytes_with_prefix(Prefix::U16, false, k) // code in java, k in qrcode url
-        .write_bytes_with_prefix(
-            Prefix::U16,
-            false,
-            session.wlogin_sigs.deref().load().a2.as_ref(),
-        )
-        .write_bytes(session.guid.as_ref())
+        .write_bytes_with_prefix(Prefix::U16, false, session.sigs.a2.as_ref())
+        .write_bytes(session.device.guid.as_ref())
         .write_u8(1)
         .write_u16(1)
         .write_u8(8);
@@ -130,22 +145,32 @@ pub(crate) fn build_qr_login_19(k: &[u8], app_info: &AppInfo, session: &Session)
 
     writer.write_bytes(tlvs.pack());
     let body = writer.to_bytes();
-    build_code2d_packet(0x13, body, EncryptMethod::St, true, true, app_info, session)
+    build_code2d_packet(
+        0x13,
+        body,
+        EncryptMethod::St,
+        true,
+        true,
+        app_info,
+        session,
+        ecdh,
+    )
 }
 
 /// CloseCode
-pub(crate) fn build_qr_login_20(k: &[u8], app_info: &AppInfo, session: &Session) -> Bytes {
+pub(crate) fn build_qr_login_20(
+    k: &[u8],
+    app_info: &AppInfo,
+    session: &SessionData,
+    ecdh: &EcdhClient,
+) -> Bytes {
     let mut writer = Writer::with_capacity(300);
     writer
         .write_u16(0)
         .write_u32(app_info.app_id as u32)
         .write_u64(session.uin() as u64)
         .write_bytes_with_prefix(Prefix::U16, false, k) // code in java, k in qrcode url
-        .write_bytes_with_prefix(
-            Prefix::U16,
-            false,
-            session.wlogin_sigs.deref().load().a2.as_ref(),
-        )
+        .write_bytes_with_prefix(Prefix::U16, false, session.sigs.a2.as_ref())
         .write_u8(8);
 
     let mut tlvs = TlvQrCode::new(app_info, session);
@@ -162,10 +187,24 @@ pub(crate) fn build_qr_login_20(k: &[u8], app_info: &AppInfo, session: &Session)
     writer.write_bytes(tlvs.pack());
 
     let body = writer.to_bytes();
-    build_code2d_packet(0x14, body, EncryptMethod::St, true, true, app_info, session)
+    build_code2d_packet(
+        0x14,
+        body,
+        EncryptMethod::St,
+        true,
+        true,
+        app_info,
+        session,
+        ecdh,
+    )
 }
 
-pub(crate) fn build_qr_login_22(k: &[u8], app_info: &AppInfo, session: &Session) -> Bytes {
+pub(crate) fn build_qr_login_22(
+    k: &[u8],
+    app_info: &AppInfo,
+    session: &SessionData,
+    ecdh: &EcdhClient,
+) -> Bytes {
     let mut writer = Writer::with_capacity(300);
     writer
         .write_u16(0)
@@ -181,11 +220,20 @@ pub(crate) fn build_qr_login_22(k: &[u8], app_info: &AppInfo, session: &Session)
     writer.write_bytes(tlvs.pack());
     let body = writer.to_bytes();
 
-    build_code2d_packet(0x16, body, EncryptMethod::St, true, true, app_info, session)
+    build_code2d_packet(
+        0x16,
+        body,
+        EncryptMethod::St,
+        true,
+        true,
+        app_info,
+        session,
+        ecdh,
+    )
 }
 
 /// login packet
-pub(crate) fn build_oicq_09(app_info: &AppInfo, session: &Session) -> Bytes {
+pub(crate) fn build_oicq_09(app_info: &AppInfo, session: &SessionData, ecdh: &EcdhClient) -> Bytes {
     let mut tlvs = Tlv::new(0x09, app_info, session);
     tlvs.tlv106_encrypted_a1()
         .tlv144()
@@ -210,6 +258,7 @@ pub(crate) fn build_oicq_09(app_info: &AppInfo, session: &Session) -> Bytes {
         false,
         app_info,
         session,
+        ecdh,
     )
 }
 
@@ -219,7 +268,8 @@ pub(crate) fn build_oicq_09_android(
     energy: &[u8],
     attach: &[u8],
     app_info: &AppInfo,
-    session: &Session,
+    session: &SessionData,
+    ecdh: &EcdhClient,
 ) -> Bytes {
     let pow = generate_tlv548().unwrap_or_default();
 
@@ -258,6 +308,7 @@ pub(crate) fn build_oicq_09_android(
         false,
         app_info,
         session,
+        ecdh,
     )
 }
 
@@ -267,16 +318,18 @@ pub(crate) fn build_oicq_02_android(
     energy: &[u8],
     attach: &[u8],
     app_info: &AppInfo,
-    session: &Session,
+    session: &SessionData,
+    flow: &LoginFlowState,
+    ecdh: &EcdhClient,
 ) -> Bytes {
     let mut tlvs = Tlv::new(0x02, app_info, session);
     tlvs.tlv193(ticket.as_bytes()).tlv008();
-    if !session.state.tlv104.is_empty() {
-        tlvs.tlv104(session.state.tlv104.as_ref());
+    if !flow.tlv104.is_empty() {
+        tlvs.tlv104(flow.tlv104.as_ref());
     };
     tlvs.tlv116();
-    if !session.state.tlv104.is_empty() {
-        tlvs.tlv547(session.state.tlv547.as_ref());
+    if !flow.tlv104.is_empty() {
+        tlvs.tlv547(flow.tlv547.as_ref());
     };
     tlvs.tlv544(energy);
     tlvs.tlv553(attach);
@@ -287,6 +340,7 @@ pub(crate) fn build_oicq_02_android(
         false,
         app_info,
         session,
+        ecdh,
     )
 }
 
@@ -295,7 +349,8 @@ pub(crate) fn build_oicq_04_android(
     qid: &str,
     attach: &[u8],
     app_info: &AppInfo,
-    session: &Session,
+    session: &SessionData,
+    ecdh: &EcdhClient,
 ) -> Bytes {
     let pow = generate_tlv548().unwrap_or_default();
 
@@ -322,6 +377,7 @@ pub(crate) fn build_oicq_04_android(
         false,
         app_info,
         session,
+        ecdh,
     )
 }
 
@@ -331,16 +387,18 @@ pub(crate) fn build_oicq_07_android(
     energy: &[u8],
     attach: &[u8],
     app_info: &AppInfo,
-    session: &Session,
+    session: &SessionData,
+    flow: &LoginFlowState,
+    ecdh: &EcdhClient,
 ) -> Bytes {
     let mut tlvs = Tlv::new(0x07, app_info, session);
     tlvs.tlv008();
-    if !session.state.tlv104.is_empty() {
-        tlvs.tlv104(session.state.tlv104.as_ref());
+    if !flow.tlv104.is_empty() {
+        tlvs.tlv104(flow.tlv104.as_ref());
     };
     tlvs.tlv116();
-    if !session.state.tlv174.is_empty() {
-        tlvs.tlv174(session.state.tlv174.as_ref());
+    if !flow.tlv174.is_empty() {
+        tlvs.tlv174(flow.tlv174.as_ref());
     };
     tlvs.tlv17c(code)
         .tlv401()
@@ -354,19 +412,26 @@ pub(crate) fn build_oicq_07_android(
         false,
         app_info,
         session,
+        ecdh,
     )
 }
 
 /// SMS request packet
-pub(crate) fn build_oicq_08_android(attach: &[u8], app_info: &AppInfo, session: &Session) -> Bytes {
+pub(crate) fn build_oicq_08_android(
+    attach: &[u8],
+    app_info: &AppInfo,
+    session: &SessionData,
+    flow: &LoginFlowState,
+    ecdh: &EcdhClient,
+) -> Bytes {
     let mut tlvs = Tlv::new(0x08, app_info, session);
     tlvs.tlv008();
-    if !session.state.tlv104.is_empty() {
-        tlvs.tlv104(session.state.tlv104.as_ref());
+    if !flow.tlv104.is_empty() {
+        tlvs.tlv104(flow.tlv104.as_ref());
     };
     tlvs.tlv116();
-    if !session.state.tlv174.is_empty() {
-        tlvs.tlv174(session.state.tlv174.as_ref());
+    if !flow.tlv174.is_empty() {
+        tlvs.tlv174(flow.tlv174.as_ref());
     };
     tlvs.tlv17a().tlv197().tlv553(attach);
     build_packet(
@@ -376,6 +441,7 @@ pub(crate) fn build_oicq_08_android(attach: &[u8], app_info: &AppInfo, session: 
         false,
         app_info,
         session,
+        ecdh,
     )
 }
 
@@ -384,7 +450,8 @@ pub(crate) fn build_oicq_15_android(
     energy: &[u8],
     attach: &[u8],
     app_info: &AppInfo,
-    session: &Session,
+    session: &SessionData,
+    ecdh: &EcdhClient,
 ) -> Bytes {
     let mut tlvs = Tlv::new(0x0f, app_info, session);
     tlvs.tlv018_android()
@@ -420,20 +487,25 @@ pub(crate) fn build_oicq_15_android(
         false,
         app_info,
         session,
+        ecdh,
     )
 }
 
-pub(crate) fn build_encrypt_head(w: &mut Writer, use_wt_session: bool, session: &Session) {
-    let wlogin_sigs = session.wlogin_sigs.deref().load();
+pub(crate) fn build_encrypt_head(
+    w: &mut Writer,
+    use_wt_session: bool,
+    sigs: &WLoginSigs,
+    ecdh: &EcdhClient,
+) {
     if use_wt_session {
-        w.write_bytes_with_prefix(Prefix::U16, false, wlogin_sigs.wt_session_ticket.as_ref());
+        w.write_bytes_with_prefix(Prefix::U16, false, sigs.wt_session_ticket.as_ref());
     } else {
         w.write_u8(0x02)
             .write_u8(1)
-            .write_bytes(wlogin_sigs.random_key.as_slice())
+            .write_bytes(sigs.random_key.as_slice())
             .write_i16(305)
             .write_i16(1)
-            .write_bytes_with_prefix(Prefix::U16, false, session.p256.public_key_bytes());
+            .write_bytes_with_prefix(Prefix::U16, false, ecdh.public_key_bytes());
     };
 }
 
@@ -443,9 +515,10 @@ pub(crate) fn build_packet(
     encrypt_method: EncryptMethod,
     use_wt_session: bool,
     app_info: &AppInfo,
-    session: &Session,
+    session: &SessionData,
+    ecdh: &EcdhClient,
 ) -> Bytes {
-    let wlogin_sigs = session.wlogin_sigs.deref().load();
+    let wlogin_sigs = &session.sigs;
     let key = match encrypt_method {
         EncryptMethod::St => {
             if use_wt_session {
@@ -454,7 +527,7 @@ pub(crate) fn build_packet(
                 wlogin_sigs.random_key
             }
         }
-        EncryptMethod::Ecdh | EncryptMethod::EcdhSt => session.p256.share_key_hash(),
+        EncryptMethod::Ecdh | EncryptMethod::EcdhSt => ecdh.share_key_hash(),
     };
     let cipher = tea::encrypt(payload, &key);
 
@@ -472,12 +545,13 @@ pub(crate) fn build_packet(
                 .write_i32(2)
                 .write_i32(app_info.app_client_version as i32)
                 .write_i32(0);
-            build_encrypt_head(w, use_wt_session, session);
+            build_encrypt_head(w, use_wt_session, wlogin_sigs, ecdh);
             w.write_bytes(cipher).write_u8(3);
         });
     writer.to_bytes()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_code2d_packet(
     command: i16,
     tlv: Bytes,
@@ -485,9 +559,10 @@ pub(crate) fn build_code2d_packet(
     encrypt: bool,
     use_wt_session: bool,
     app_info: &AppInfo,
-    session: &Session,
+    session: &SessionData,
+    ecdh: &EcdhClient,
 ) -> Bytes {
-    let wlogin_sigs = session.wlogin_sigs.deref().load();
+    let wlogin_sigs = &session.sigs;
     let mut writer = Writer::with_capacity(tlv.len() + 80);
     writer
         .write_u32(Timestamp::now().as_second() as u32)
@@ -537,15 +612,18 @@ pub(crate) fn build_code2d_packet(
         use_wt_session,
         app_info,
         session,
+        ecdh,
     )
 }
 
-pub(crate) fn parse(data: Bytes, session: &Session) -> Result<(u16, Bytes), ParseError> {
+pub(crate) fn parse(
+    data: Bytes,
+    sigs: &WLoginSigs,
+    ecdh: &EcdhClient,
+) -> Result<(u16, Bytes), ParseError> {
     if data.len() < 20 {
         return Err(ParseError::PacketTooShort);
     };
-
-    let wlogin_sigs = session.wlogin_sigs.deref().load();
 
     let mut reader = Reader::new(data);
     let header = reader.read_u8()?;
@@ -567,23 +645,21 @@ pub(crate) fn parse(data: Bytes, session: &Session) -> Result<(u16, Bytes), Pars
     let decrypt_data = match encrypt_type {
         0 => {
             let key = if state == 180 {
-                wlogin_sigs.random_key
+                sigs.random_key
             } else {
-                session.p256.share_key_hash()
+                ecdh.share_key_hash()
             };
             tea::decrypt(encrypted, &key)
         }
         3 => {
-            let key = wlogin_sigs.wt_session_ticket_key;
+            let key = sigs.wt_session_ticket_key;
             tea::decrypt(encrypted, &key)
         }
         4 => {
-            let raw = tea::decrypt(&encrypted, &session.p256.share_key_hash());
+            let raw = tea::decrypt(&encrypted, &ecdh.share_key_hash());
             let mut raw_reader = Reader::new(raw);
             let public_key = raw_reader.read_bytes_with_prefix(Prefix::U16, false)?;
-            let key = session
-                .p256
-                .compute_shared_secret_hash(public_key.as_ref())?;
+            let key = ecdh.compute_shared_secret_hash(public_key.as_ref())?;
             let encrypted = raw_reader.read_bytes(raw_reader.len())?;
             tea::decrypt(encrypted, &key)
         }
@@ -594,7 +670,7 @@ pub(crate) fn parse(data: Bytes, session: &Session) -> Result<(u16, Bytes), Pars
 
 pub(crate) fn parse_code2d_packet(
     data: Bytes,
-    session: &Session,
+    st_key: &[u8; 16],
 ) -> Result<(u16, Bytes), ParseError> {
     if data.len() < 5 {
         return Err(ParseError::PacketTooShort);
@@ -606,10 +682,7 @@ pub(crate) fn parse_code2d_packet(
     let span = if encrypt == 0 {
         data.slice(5..5 + layer as usize)
     } else {
-        tea::decrypt(
-            data.slice(5..5 + layer as usize),
-            &session.wlogin_sigs.deref().load().st_key,
-        )
+        tea::decrypt(data.slice(5..5 + layer as usize), st_key)
     };
 
     let mut reader = Reader::new(span);

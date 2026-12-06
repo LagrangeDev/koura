@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-use crate::{common::Session, event::Event};
+use crate::{common::SessionData, event::Event};
 
-/// session更新
+/// Emitted whenever persistent [`SessionData`] is updated with a new immutable snapshot.
 #[derive(Debug, Clone)]
 pub struct SessionUpdated {
-    pub session: Arc<Session>,
+    pub session: Arc<SessionData>,
 }
 
 impl Event for SessionUpdated {

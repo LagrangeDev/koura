@@ -1,5 +1,3 @@
-use std::ops::Deref;
-
 use ahash::AHashMap;
 use byteorder::{BigEndian, ByteOrder};
 use jiff::Timestamp;
@@ -9,7 +7,7 @@ use md5::{Digest, Md5};
 use prost::{Message, bytes::Bytes};
 
 use crate::{
-    common::{AppInfo, Session},
+    common::{AppInfo, SessionData},
     utils::{
         binary::{Prefix, Reader, ReaderError, Writer},
         crypto::tea,
@@ -22,11 +20,11 @@ pub(crate) struct Tlv<'a> {
     count: usize,
 
     app_info: &'a AppInfo,
-    session: &'a Session,
+    session: &'a SessionData,
 }
 
 impl<'a> Tlv<'a> {
-    pub(crate) fn new(command: i16, app_info: &'a AppInfo, session: &'a Session) -> Self {
+    pub(crate) fn new(command: i16, app_info: &'a AppInfo, session: &'a SessionData) -> Self {
         let mut writer = Writer::with_capacity(1024);
         let mut perfixed = false;
         if command > 0 {
@@ -127,7 +125,7 @@ impl<'a> Tlv<'a> {
     pub(crate) fn tlv106_pwd(&mut self, password: &str) -> &mut Self {
         let app_info = self.app_info;
         let session = self.session;
-        let wlogin_sigs = self.session.wlogin_sigs.deref().load();
+        let wlogin_sigs = &self.session.sigs;
         let password_md5 = Md5::digest(password.as_bytes());
 
         let mut key_data = [0u8; 16 + 4 + 4];
@@ -152,7 +150,7 @@ impl<'a> Tlv<'a> {
             .write_bytes(wlogin_sigs.tgtgt_key.as_slice())
             .write_u32(0) // unknown
             .write_u8(1) // guidAvailable
-            .write_bytes(session.guid.as_ref())
+            .write_bytes(session.device.guid.as_ref())
             .write_u32(app_info.sub_app_id as u32)
             .write_u32(1) // flag
             .write_str_with_prefix(Prefix::U16, false, session.uin().to_string())
@@ -163,7 +161,7 @@ impl<'a> Tlv<'a> {
 
     #[tlv(0x106)]
     pub(crate) fn tlv106_encrypted_a1(&mut self) -> &mut Self {
-        writer.write_bytes(self.session.wlogin_sigs.deref().load().a1.as_ref());
+        writer.write_bytes(self.session.sigs.a1.as_ref());
     }
 
     #[tlv(0x107)]
@@ -186,7 +184,7 @@ impl<'a> Tlv<'a> {
 
     #[tlv(0x109)]
     pub(crate) fn tlv109(&mut self) -> &mut Self {
-        writer.write_bytes(Md5::digest(self.session.android_id.as_bytes()));
+        writer.write_bytes(Md5::digest(self.session.device.android_id.as_bytes()));
     }
 
     #[tlv(0x112)]
@@ -233,7 +231,7 @@ impl<'a> Tlv<'a> {
             .write_u8(0u8) // guid changed
             .write_u32(0u32) // guid flag
             .write_str_with_prefix(Prefix::U16, false, self.app_info.os.as_str())
-            .write_bytes_with_prefix(Prefix::U16, false, self.session.guid.as_ref())
+            .write_bytes_with_prefix(Prefix::U16, false, self.session.device.guid.as_ref())
             .write_str_with_prefix(Prefix::U16, false, ""); // brand
     }
 
@@ -268,16 +266,13 @@ impl<'a> Tlv<'a> {
         let mut tlv = Tlv::new(-1, self.app_info, self.session);
         tlv.tlv16e().tlv147().tlv128().tlv124();
 
-        let encrypted = tea::encrypt(
-            tlv.pack(),
-            &self.session.wlogin_sigs.deref().load().tgtgt_key,
-        );
+        let encrypted = tea::encrypt(tlv.pack(), &self.session.sigs.tgtgt_key);
         writer.write_bytes(encrypted.as_ref());
     }
 
     #[tlv(0x144)]
     pub(crate) fn tlv144_report(&mut self, use_a1_key: bool) -> &mut Self {
-        let wlogin_sigs = self.session.wlogin_sigs.deref().load();
+        let wlogin_sigs = &self.session.sigs;
         let mut tlv = Tlv::new(-1, self.app_info, self.session);
         tlv.tlv109().tlv52d().tlv124_android().tlv128().tlv16e();
         let tlv_data = tlv.pack();
@@ -294,7 +289,7 @@ impl<'a> Tlv<'a> {
 
     #[tlv(0x145)]
     pub(crate) fn tlv145(&mut self) -> &mut Self {
-        writer.write_bytes(self.session.guid.as_ref());
+        writer.write_bytes(self.session.device.guid.as_ref());
     }
 
     #[tlv(0x147)]
@@ -318,12 +313,12 @@ impl<'a> Tlv<'a> {
 
     #[tlv(0x16a)]
     pub(crate) fn tlv16a(&mut self) -> &mut Self {
-        writer.write_bytes(self.session.wlogin_sigs.as_ref().load().no_pic_sig.as_ref());
+        writer.write_bytes(self.session.sigs.no_pic_sig.as_ref());
     }
 
     #[tlv(0x16e)]
     pub(crate) fn tlv16e(&mut self) -> &mut Self {
-        writer.write_str(self.session.device_name.as_str());
+        writer.write_str(self.session.device.device_name.as_str());
     }
 
     #[tlv(0x174)]
@@ -360,7 +355,7 @@ impl<'a> Tlv<'a> {
 
     #[tlv(0x188)]
     pub(crate) fn tlv188(&mut self) -> &mut Self {
-        writer.write_bytes(Md5::digest(self.session.android_id.as_bytes()));
+        writer.write_bytes(Md5::digest(self.session.device.android_id.as_bytes()));
     }
 
     #[tlv(0x191)]
@@ -395,14 +390,14 @@ impl<'a> Tlv<'a> {
         let mut data = Writer::with_capacity(100);
         data.write_u16(1)
             .write_u64(session.uin() as u64)
-            .write_bytes(session.guid.as_ref())
+            .write_bytes(session.device.guid.as_ref())
             .write_bytes(random_key)
             .write_u32(16)
             .write_u32(1)
             .write_u32(Timestamp::now().as_second() as u32)
             .write_bytes(rand_seed);
 
-        let encrypted = tea::encrypt(data.to_bytes(), &session.guid);
+        let encrypted = tea::encrypt(data.to_bytes(), &session.device.guid);
         writer.write_bytes(encrypted);
     }
 
@@ -491,7 +486,7 @@ impl<'a> Tlv<'a> {
 
     #[tlv(0x545)]
     pub(crate) fn tlv545(&mut self) -> &mut Self {
-        writer.write_str(self.session.qimei.as_str());
+        writer.write_str(self.session.device.qimei.as_str());
     }
 
     #[tlv(0x547)]
@@ -514,11 +509,11 @@ pub(crate) struct TlvQrCode<'a> {
     writer: Writer,
     count: usize,
     app_info: &'a AppInfo,
-    session: &'a Session,
+    session: &'a SessionData,
 }
 
 impl<'a> TlvQrCode<'a> {
-    pub(crate) fn new(app_info: &'a AppInfo, session: &'a Session) -> Self {
+    pub(crate) fn new(app_info: &'a AppInfo, session: &'a SessionData) -> Self {
         let mut writer = Writer::with_capacity(300);
         writer.skip(2);
         Self {
@@ -571,7 +566,7 @@ impl<'a> TlvQrCode<'a> {
             .write_u32(0u32)
             .write_u32(app_info.app_id as u32)
             .write_u32(app_info.sub_app_id as u32)
-            .write_bytes(self.session.guid.as_slice())
+            .write_bytes(self.session.device.guid.as_slice())
             .write_str_with_prefix(Prefix::U16, false, app_info.package_name.as_str())
             .write_str_with_prefix(Prefix::U16, false, app_info.pt_version.as_str())
             .write_str_with_prefix(Prefix::U16, false, app_info.package_name.as_str());
@@ -579,12 +574,12 @@ impl<'a> TlvQrCode<'a> {
 
     #[tlv(0x18)]
     pub(crate) fn tlv18(&mut self) -> &mut Self {
-        writer.write_bytes(self.session.wlogin_sigs.deref().load().a1.as_ref());
+        writer.write_bytes(self.session.sigs.a1.as_ref());
     }
 
     #[tlv(0x19)]
     pub(crate) fn tlv19(&mut self) -> &mut Self {
-        writer.write_bytes(self.session.wlogin_sigs.deref().load().no_pic_sig.as_ref());
+        writer.write_bytes(self.session.sigs.no_pic_sig.as_ref());
     }
 
     #[tlv(0x1b)]
@@ -611,7 +606,7 @@ impl<'a> TlvQrCode<'a> {
 
     #[tlv(0x33)]
     pub(crate) fn tlv33(&mut self) -> &mut Self {
-        writer.write_bytes(self.session.guid.as_slice());
+        writer.write_bytes(self.session.device.guid.as_slice());
     }
 
     #[tlv(0x35)]
@@ -631,7 +626,7 @@ impl<'a> TlvQrCode<'a> {
 
     #[tlv(0x68)]
     pub(crate) fn tlv68(&mut self) -> &mut Self {
-        writer.write_bytes(self.session.guid.as_slice());
+        writer.write_bytes(self.session.device.guid.as_slice());
     }
 
     #[tlv(0xd1)]
@@ -639,7 +634,7 @@ impl<'a> TlvQrCode<'a> {
         let obj = QrExtInfo {
             dev_info: Some(DevInfo {
                 dev_type: self.app_info.os.to_owned().into(),
-                dev_name: self.session.device_name.clone().into(),
+                dev_name: self.session.device.device_name.clone().into(),
             }),
             gen_info: Some(GenInfo {
                 field6: Some(1),
@@ -654,8 +649,8 @@ impl<'a> TlvQrCode<'a> {
     pub(crate) fn tlv12c(&mut self) -> &mut Self {
         let session = self.session;
         let obj = ScanExtInfo {
-            guid: Bytes::from(session.guid.to_vec()).into(),
-            imei: session.qimei.to_owned().into(),
+            guid: Bytes::from(session.device.guid.to_vec()).into(),
+            imei: session.device.qimei.to_owned().into(),
             scan_scene: Some(1),
             allow_auto_renew_ticket: Some(true),
             ..Default::default()

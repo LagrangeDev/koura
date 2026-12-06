@@ -9,14 +9,21 @@ pub(crate) use info_sync::{RegisterError, try_online};
 pub use trans_emp::{QrCode, QrcodeState};
 
 use crate::{
-    common::{Bot, Session},
+    common::{Bot, Extensions},
+    plugin::SessionManager,
     service::ServiceContext,
 };
 
-pub(crate) fn require_session(ctx: &ServiceContext) -> anyhow::Result<&Arc<Session>> {
-    ctx.extensions()
-        .get::<Arc<Session>>()
-        .ok_or_else(|| anyhow::anyhow!("session not registered in extensions"))
+pub(crate) fn require_session_manager_from_ext(
+    extensions: &Extensions,
+) -> anyhow::Result<&Arc<SessionManager>> {
+    extensions
+        .get::<Arc<SessionManager>>()
+        .ok_or_else(|| anyhow::anyhow!("SessionPlugin is not registered"))
+}
+
+pub(crate) fn require_session_manager(ctx: &ServiceContext) -> anyhow::Result<&Arc<SessionManager>> {
+    require_session_manager_from_ext(ctx.extensions())
 }
 
 pub trait LoginServiceExt {
