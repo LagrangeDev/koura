@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+// #![allow(dead_code)]
 use md5::{Digest, Md5};
 use p256::{
     PublicKey, SecretKey,
@@ -55,6 +55,7 @@ impl EcdhClient {
         Self::default()
     }
 
+    #[allow(unused)]
     pub(crate) fn compute_shared_secret(
         &self,
         peer_public_key: &[u8],
@@ -91,6 +92,7 @@ impl EcdhClient {
         self.public_key.to_sec1_bytes().to_vec()
     }
 
+    #[allow(unused)]
     pub(crate) fn share_key(&self) -> Vec<u8> {
         self.shared_secret.raw_secret_bytes().to_vec()
     }
