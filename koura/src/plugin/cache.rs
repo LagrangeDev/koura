@@ -2,7 +2,7 @@ use std::{future::Future, sync::Arc};
 
 use crate::{
     common::{Bot, Cache, FriendCache, GroupCache},
-    plugin::{Plugin, PluginBuilder, UidResolver},
+    plugin::{Plugin, PluginBuilder, PluginDeps, UidResolver},
     utils::InternedStr,
 };
 
@@ -75,6 +75,11 @@ pub struct CachePlugin;
 impl Plugin for CachePlugin {
     fn name(&self) -> &'static str {
         "koura.cache"
+    }
+
+    fn declare(&self, deps: &mut PluginDeps) {
+        deps.provides::<Arc<Cache>>()
+            .provides::<Arc<dyn UidResolver>>();
     }
 
     fn build(&self, app: &mut PluginBuilder) -> anyhow::Result<()> {

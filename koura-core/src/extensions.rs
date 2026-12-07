@@ -43,6 +43,24 @@ impl Extensions {
             .and_then(|boxed| boxed.downcast_mut::<T>())
     }
 
+    pub fn require<T: Send + Sync + 'static>(&self) -> anyhow::Result<&T> {
+        self.get::<T>().ok_or_else(|| {
+            anyhow::anyhow!(
+                "extension `{}` is not registered",
+                std::any::type_name::<T>()
+            )
+        })
+    }
+
+    pub fn require_mut<T: Send + Sync + 'static>(&mut self) -> anyhow::Result<&mut T> {
+        self.get_mut::<T>().ok_or_else(|| {
+            anyhow::anyhow!(
+                "extension `{}` is not registered",
+                std::any::type_name::<T>()
+            )
+        })
+    }
+
     pub fn get_or_insert_with<T: Send + Sync + 'static>(
         &mut self,
         f: impl FnOnce() -> T,
@@ -55,7 +73,11 @@ impl Extensions {
     }
 
     pub fn contains<T: Send + Sync + 'static>(&self) -> bool {
-        self.map.contains_key(&TypeId::of::<T>())
+        self.contains_type_id(TypeId::of::<T>())
+    }
+
+    pub fn contains_type_id(&self, id: TypeId) -> bool {
+        self.map.contains_key(&id)
     }
 
     pub fn remove<T: Send + Sync + 'static>(&mut self) -> Option<T> {

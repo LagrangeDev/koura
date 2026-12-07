@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use crate::{
     common::Bot,
     highway::{HighwayClient, HighwayConfig, HighwayTransport, HttpHighwayTransport},
-    plugin::{Plugin, PluginBuilder},
+    plugin::{Plugin, PluginBuilder, PluginDeps},
 };
 
 /// Extension trait exposing [`HighwayPlugin`]'s [`HighwayClient`] on [`Bot`].
@@ -80,6 +80,10 @@ impl HighwayPlugin {
 impl Plugin for HighwayPlugin {
     fn name(&self) -> &'static str {
         "koura.highway"
+    }
+
+    fn declare(&self, deps: &mut PluginDeps) {
+        deps.provides::<Arc<HighwayClient>>();
     }
 
     fn build(&self, app: &mut PluginBuilder) -> anyhow::Result<()> {

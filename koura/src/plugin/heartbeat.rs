@@ -10,7 +10,7 @@ use tracing::{error, warn};
 use crate::{
     common::{Bot, ConnState},
     event::{BotOffline, BotOnline},
-    plugin::{Plugin, PluginBuilder, SessionBotExt},
+    plugin::{Plugin, PluginBuilder, PluginDeps, SessionBotExt, SessionManager},
     service::{SystemServiceExt, system::sso_heartbeat::DEFAULT_SSO_HEARTBEAT_INTERVAL},
 };
 
@@ -202,6 +202,10 @@ impl HeartbeatPlugin {
 impl Plugin for HeartbeatPlugin {
     fn name(&self) -> &'static str {
         "koura.heartbeat"
+    }
+
+    fn declare(&self, deps: &mut PluginDeps) {
+        deps.after_extension::<Arc<SessionManager>>();
     }
 
     fn build(&self, app: &mut PluginBuilder) -> anyhow::Result<()> {

@@ -17,7 +17,8 @@ pub use koura_types as types;
 pub use network::NetworkConfig;
 pub use packet::{ConnEvent, ConnState, DisconnectReason, PacketError};
 pub use plugin::{
-    Plugin, PluginBuilder, PluginGroup, PluginGroupBuilder, PluginValidateContext, UidResolver,
+    Plugin, PluginBuilder, PluginDependencyError, PluginDeps, PluginGroup, PluginGroupBuilder,
+    PluginValidateContext, TypeKey, UidResolver,
 };
 pub use service::{
     CommandMarker, EncryptType, Metadata, OidbCommandMarker, OidbError, OidbServiceRequest,

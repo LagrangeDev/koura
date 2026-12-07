@@ -13,7 +13,7 @@ use tracing::{error, info, warn};
 use crate::{
     common::{Bot, ConnState, DisconnectReason, SessionData, SsoAuth},
     event::{BotOffline, KickEvent, OfflineReason, SessionExpired, SessionUpdated},
-    plugin::{Plugin, PluginBuilder, PluginValidateContext},
+    plugin::{Plugin, PluginBuilder, PluginDeps, PluginValidateContext},
     service::login::{RegisterError, try_online},
     utils::crypto::ecdh::EcdhClient,
 };
@@ -367,6 +367,10 @@ impl SessionPlugin {
 impl Plugin for SessionPlugin {
     fn name(&self) -> &'static str {
         "koura.session"
+    }
+
+    fn declare(&self, deps: &mut PluginDeps) {
+        deps.provides::<Arc<SessionManager>>();
     }
 
     fn build(&self, app: &mut PluginBuilder) -> anyhow::Result<()> {

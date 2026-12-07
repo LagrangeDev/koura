@@ -10,18 +10,17 @@ use std::{
     },
 };
 
-use anyhow::Context as _;
 pub use app::{App, Context};
 use koura_types::{AppInfo, Event, InternedStr};
 use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
-    ConnEvent, DisconnectReason, EventBus, Extensions, NetworkConfig, Plugin, PluginBuilder,
-    PluginGroup, PluginGroupBuilder, ServiceContext, Sign, UidResolver,
+    ConnEvent, DisconnectReason, EventBus, Extensions, NetworkConfig, Plugin, PluginGroup,
+    PluginGroupBuilder, ServiceContext, Sign, UidResolver,
     event::EventContext,
     packet::PacketContext,
-    plugin::LifecycleHooks,
+    plugin::{LifecycleHooks, build_plugins},
 };
 
 pub struct BotBuilder {
@@ -81,43 +80,49 @@ impl BotBuilder {
         self
     }
 
+    fn assemble_plugins(
+        plugin_groups: Vec<PluginGroupBuilder>,
+        plugins: Vec<(TypeId, Box<dyn Plugin>)>,
+    ) -> Vec<(TypeId, Box<dyn Plugin>)> {
+        let mut group_builder = PluginGroupBuilder::new();
+        for group in plugin_groups {
+            for (id, plugin) in group.into_entries() {
+                group_builder.add_boxed(id, plugin);
+            }
+        }
+        for (id, plugin) in plugins {
+            group_builder.add_boxed(id, plugin);
+        }
+        group_builder.into_entries()
+    }
+
+    /// Resolves plugin dependencies and runs `build`, `finish`, and `validate` without opening a
+    /// network connection. Returns the resolved plugin execution order.
+    pub fn validate_plugins(self) -> anyhow::Result<Vec<&'static str>> {
+        let entries = Self::assemble_plugins(self.plugin_groups, self.plugins);
+        let (_, order) = build_plugins(
+            self.app_info,
+            self.network_config,
+            self.extensions,
+            self.event_bus,
+            entries,
+        )?;
+        Ok(order)
+    }
+
     pub async fn run(self) -> anyhow::Result<Arc<Bot>> {
         let sign_provider = self
             .sign_provider
             .ok_or_else(|| anyhow::anyhow!("sign provider not configured"))?;
 
-        // Assemble final plugin list.
-        let mut group_builder = PluginGroupBuilder::new();
-        for group in self.plugin_groups {
-            for (id, plugin) in group.into_entries() {
-                group_builder.add_boxed(id, plugin);
-            }
-        }
-        for (id, plugin) in self.plugins {
-            group_builder.add_boxed(id, plugin);
-        }
-        let plugins = group_builder.into_plugins();
-
-        // Phase 1: build all plugins and merge user-provided extensions & event handlers.
-        let mut plugin_builder = PluginBuilder::new(self.app_info, self.network_config);
-        plugin_builder.extensions_mut().extend(self.extensions);
-
-        for plugin in &plugins {
-            plugin
-                .build(&mut plugin_builder)
-                .with_context(|| format!("plugin `{}` build failed", plugin.name()))?;
-        }
-        plugin_builder.merge_event_bus(self.event_bus);
-
-        // Phase 2: validate cross-plugin invariants before opening any network socket.
-        {
-            let validate_ctx = plugin_builder.validate_context();
-            for plugin in &plugins {
-                plugin
-                    .validate(&validate_ctx)
-                    .with_context(|| format!("plugin `{}` validation failed", plugin.name()))?;
-            }
-        }
+        let entries = Self::assemble_plugins(self.plugin_groups, self.plugins);
+        let (plugin_builder, _) = build_plugins(
+            self.app_info,
+            self.network_config,
+            self.extensions,
+            self.event_bus,
+            entries,
+        )?;
 
         let (app_info, network_config, extensions, sso_auth, push_router, event_bus, lifecycle) =
             plugin_builder.finish();
