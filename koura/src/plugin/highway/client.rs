@@ -24,11 +24,11 @@ use tokio::{
 };
 use tracing::{debug, warn};
 
+use super::{
+    HighwayFrame, HighwayTransport, HighwayTransportError, HighwayUploadTarget,
+    HttpHighwayTransport,
+};
 use crate::{
-    highway::{
-        HighwayFrame, HighwayTransport, HighwayTransportError, HighwayUploadTarget,
-        HttpHighwayTransport,
-    },
     service::{ServiceContext, SystemServiceExt},
     utils::binary::Reader,
 };
@@ -427,4 +427,3 @@ pub(crate) fn parse_highway_response(data: Bytes) -> anyhow::Result<()> {
         )),
     }
 }
-

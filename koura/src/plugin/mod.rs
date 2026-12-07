@@ -1,20 +1,27 @@
-mod cache;
-mod heartbeat;
-pub(crate) mod highway;
-mod message;
-pub(crate) mod session;
+pub mod cache;
+pub mod heartbeat;
+pub mod highway;
+pub mod message;
+pub mod session;
 
-pub use cache::{CacheBotExt, CachePlugin};
+pub use cache::{Cache, CacheBotExt, CachePlugin, FriendCache, GroupCache};
 pub use heartbeat::HeartbeatPlugin;
-pub use highway::{HighwayBotExt, HighwayPlugin};
+pub use highway::{
+    DEFAULT_BLOCK_SIZE, DEFAULT_MAX_UPLOAD_CONCURRENCY, DEFAULT_SERVICE_TYPE, DEFAULT_TICKET_TTL,
+    HighwayBotExt, HighwayClient, HighwayConfig, HighwayFrame, HighwayPlugin, HighwayTransport,
+    HighwayTransportError, HighwayUploadTarget, HttpHighwayTransport,
+};
 pub use koura_core::plugin::{
     Plugin, PluginBuilder, PluginDependencyError, PluginDeps, PluginGroup, PluginGroupBuilder,
     PluginValidateContext, TypeKey, UidResolver,
 };
 pub use message::MessagePlugin;
-pub use session::{SessionBotExt, SessionManager, SessionPlugin};
+pub use session::{
+    AccountInfo, AppSessionExt, DeviceInfo, FileSessionStore, SessionBotExt, SessionData,
+    SessionManager, SessionPlugin, SessionUpdated,
+};
 
-use crate::common::SessionData;
+use crate::common::BotBuilder;
 
 /// Standard battery-included plugins for an NTQQ [`Bot`](crate::common::Bot):
 /// `SessionPlugin`, `CachePlugin`, `HighwayPlugin`, `MessagePlugin`, and `HeartbeatPlugin`.
@@ -57,6 +64,25 @@ impl StandardPlugins {
 impl PluginGroup for StandardPlugins {
     fn build(self) -> PluginGroupBuilder {
         self.builder
+    }
+}
+
+/// Convenience extension adding [`StandardPlugins`] mounting helpers to [`BotBuilder`].
+pub trait BotBuilderExt: Sized {
+    /// Mounts the default [`StandardPlugins`] bundle.
+    fn standard_plugins(self) -> Self;
+
+    /// Mounts [`StandardPlugins`] configured with the given [`SessionData`].
+    fn with_session(self, session: SessionData) -> Self;
+}
+
+impl BotBuilderExt for BotBuilder {
+    fn standard_plugins(self) -> Self {
+        self.plugins(StandardPlugins::new())
+    }
+
+    fn with_session(self, session: SessionData) -> Self {
+        self.plugins(StandardPlugins::new().session(session))
     }
 }
 

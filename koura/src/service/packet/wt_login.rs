@@ -4,7 +4,8 @@ use jiff::Timestamp;
 use thiserror::Error;
 
 use crate::{
-    common::{AppInfo, SessionData, session::WLoginSigs},
+    common::AppInfo,
+    plugin::session::{SessionData, WLoginSigs},
     service::packet::tlv::{Tlv, TlvQrCode},
     utils::{
         binary::{Prefix, Reader, ReaderError, Writer},

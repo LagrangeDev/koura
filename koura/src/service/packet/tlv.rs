@@ -7,7 +7,8 @@ use md5::{Digest, Md5};
 use prost::{Message, bytes::Bytes};
 
 use crate::{
-    common::{AppInfo, SessionData},
+    common::AppInfo,
+    plugin::session::SessionData,
     utils::{
         binary::{Prefix, Reader, ReaderError, Writer},
         crypto::tea,

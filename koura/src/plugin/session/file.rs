@@ -5,11 +5,11 @@ use std::{
 
 use tokio::{fs, io::AsyncWriteExt};
 
-use crate::common::session::SessionData;
+use super::SessionData;
 
 /// Optional standalone helper for reading and atomically writing [`SessionData`] to a local file.
 ///
-/// Not coupled to [`crate::plugin::SessionPlugin`] or login services — callers decide when and
+/// Not coupled to [`super::SessionPlugin`] or login services — callers decide when and
 /// where to persist session snapshots (e.g. inside a `SessionUpdated` handler).
 #[derive(Debug, Clone)]
 pub struct FileSessionStore {

@@ -5,7 +5,7 @@ use reqwest::{
     header::{ACCEPT_ENCODING, HeaderMap, HeaderValue, USER_AGENT},
 };
 
-use crate::highway::{HighwayFrame, HighwayTransport, HighwayTransportError, HighwayUploadTarget};
+use super::{HighwayFrame, HighwayTransport, HighwayTransportError, HighwayUploadTarget};
 
 /// Default HTTP/1.1 Highway transport posting frames to `/cgi-bin/httpconn`.
 #[derive(Debug, Clone)]

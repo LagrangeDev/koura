@@ -4,22 +4,17 @@ use std::sync::{
 };
 
 use arc_swap::ArcSwap;
-use koura_proto::service::v2::KickNtReq;
 #[cfg(feature = "opentelemetry")]
 use opentelemetry::{InstrumentationScope, KeyValue, global, metrics::Gauge};
-use prost::Message;
 use tracing::{error, info, warn};
 
+use super::{SessionData, SessionUpdated};
 use crate::{
-    common::{Bot, ConnState, DisconnectReason, SessionData, SsoAuth},
-    event::{BotOffline, KickEvent, OfflineReason, SessionExpired, SessionUpdated},
-    plugin::{Plugin, PluginBuilder, PluginDeps, PluginValidateContext},
+    common::{Bot, ConnState, DisconnectReason, SsoAuth},
+    event::{BotOffline, OfflineReason, SessionExpired},
     service::login::{RegisterError, try_online},
     utils::crypto::ecdh::EcdhClient,
 };
-
-pub const KICK_NT_COMMAND: &str = "trpc.qq_new_tech.status_svc.StatusService.KickNT";
-pub const EMPTY_PUSH_COMMAND: &str = "";
 
 #[cfg(feature = "opentelemetry")]
 #[derive(Debug)]
@@ -39,69 +34,7 @@ impl SessionMetrics {
     }
 }
 
-/// Extension trait exposing [`SessionPlugin`] state on [`Bot`].
-pub trait SessionBotExt {
-    fn session_manager(&self) -> Option<&Arc<SessionManager>>;
-    fn session(&self) -> Option<Arc<SessionData>>;
-    fn is_online(&self) -> bool;
-    fn set_online(
-        &self,
-        online: bool,
-        #[cfg(feature = "opentelemetry")] reason: Option<String>,
-    );
-    fn can_fast_login(&self) -> bool;
-}
-
-impl SessionBotExt for Bot {
-    fn session_manager(&self) -> Option<&Arc<SessionManager>> {
-        self.extensions().get::<Arc<SessionManager>>()
-    }
-
-    fn session(&self) -> Option<Arc<SessionData>> {
-        self.session_manager().map(|manager| manager.snapshot())
-    }
-
-    fn is_online(&self) -> bool {
-        self.session_manager()
-            .is_some_and(|manager| manager.is_online())
-    }
-
-    fn set_online(
-        &self,
-        online: bool,
-        #[cfg(feature = "opentelemetry")] reason: Option<String>,
-    ) {
-        if let Some(manager) = self.session_manager() {
-            manager.set_online(
-                online,
-                #[cfg(feature = "opentelemetry")]
-                reason,
-            );
-        }
-    }
-
-    fn can_fast_login(&self) -> bool {
-        if let Some(manager) = self.session_manager() {
-            manager.can_fast_login()
-        } else {
-            let auth = self.service().sso_auth();
-            !auth.a2.is_empty() && !auth.d2.is_empty()
-        }
-    }
-}
-
-pub(crate) fn require_bot_session_manager(bot: &Bot) -> anyhow::Result<&Arc<SessionManager>> {
-    bot.session_manager()
-        .ok_or_else(|| anyhow::anyhow!("SessionPlugin is not registered"))
-}
-
-pub(crate) fn set_bot_desired_online(bot: &Bot, desired: bool) {
-    if let Some(manager) = bot.session_manager() {
-        manager.set_desired_online(desired);
-    }
-}
-
-/// Single runtime source of truth for session state owned by [`SessionPlugin`] and stored in
+/// Single runtime source of truth for session state owned by [`super::SessionPlugin`] and stored in
 /// `Extensions`.
 ///
 /// Reads are lock-free via `ArcSwap`; writes are serialized internally so `SessionData` and the
@@ -270,7 +203,12 @@ impl SessionManager {
         }
     }
 
-    fn handle_network_disconnect(&self, bot: &Bot, generation: u64, reason: &DisconnectReason) {
+    pub(super) fn handle_network_disconnect(
+        &self,
+        bot: &Bot,
+        generation: u64,
+        reason: &DisconnectReason,
+    ) {
         if self.online.swap(false, Ordering::SeqCst) {
             self.online_epoch.fetch_add(1, Ordering::SeqCst);
             warn!(generation, ?reason, "bot offline due to network disconnect");
@@ -288,7 +226,7 @@ impl SessionManager {
         }
     }
 
-    async fn handle_reconnected(&self, bot: &Bot, generation: u64) {
+    pub(super) async fn handle_reconnected(&self, bot: &Bot, generation: u64) {
         if !self.desired_online() {
             return;
         }
@@ -326,7 +264,7 @@ impl SessionManager {
         }
     }
 
-    fn handle_shutdown(&self, bot: &Bot) {
+    pub(super) fn handle_shutdown(&self, bot: &Bot) {
         self.set_desired_online(false);
         if self.online.swap(false, Ordering::SeqCst) {
             self.online_epoch.fetch_add(1, Ordering::SeqCst);
@@ -342,93 +280,6 @@ impl SessionManager {
                 reason: OfflineReason::Shutdown,
             });
         }
-    }
-}
-
-/// Built-in session plugin managing [`SessionManager`], `SsoAuth` projection, `KickNT`,
-/// `EmptyEvent`, and automatic online restoration on reconnect.
-#[derive(Debug, Clone)]
-pub struct SessionPlugin {
-    data: SessionData,
-}
-
-impl Default for SessionPlugin {
-    fn default() -> Self {
-        Self::new(SessionData::new())
-    }
-}
-
-impl SessionPlugin {
-    pub fn new(data: SessionData) -> Self {
-        Self { data }
-    }
-}
-
-impl Plugin for SessionPlugin {
-    fn name(&self) -> &'static str {
-        "koura.session"
-    }
-
-    fn declare(&self, deps: &mut PluginDeps) {
-        deps.provides::<Arc<SessionManager>>();
-    }
-
-    fn build(&self, app: &mut PluginBuilder) -> anyhow::Result<()> {
-        let manager = Arc::new(SessionManager::new(self.data.clone()));
-        app.set_sso_auth(manager.sso_auth_store());
-        app.insert_extension(manager.clone());
-
-        let kick_manager = manager.clone();
-        app.push_router().register_fn(KICK_NT_COMMAND, move |ctx| {
-            let e = KickNtReq::decode(ctx.packet.data.as_ref())?;
-            let title = e.tips_title.unwrap_or_default();
-            let info = e.tips_info.unwrap_or_default();
-            ctx.emit(KickEvent {
-                title: title.clone(),
-                info: info.clone(),
-            });
-            kick_manager.handle_kick(ctx.bot, title, info);
-            Ok(())
-        });
-
-        app.push_router().register_fn(EMPTY_PUSH_COMMAND, |ctx| {
-            if ctx.packet.ret_code == -10001 {
-                ctx.emit(SessionExpired {
-                    msg: ctx.packet.extra.clone(),
-                });
-            }
-            Ok(())
-        });
-
-        let disc_manager = manager.clone();
-        app.on_disconnected(move |bot, generation, reason| {
-            disc_manager.handle_network_disconnect(bot, generation, reason);
-        });
-
-        let conn_manager = manager.clone();
-        app.on_connected(move |bot, generation| {
-            let manager = conn_manager.clone();
-            async move {
-                manager.handle_reconnected(&bot, generation).await;
-            }
-        });
-
-        let shutdown_manager = manager;
-        app.on_shutdown(move |bot| {
-            shutdown_manager.handle_shutdown(bot);
-        });
-
-        Ok(())
-    }
-
-    fn validate(&self, ctx: &PluginValidateContext<'_>) -> anyhow::Result<()> {
-        if !ctx.extensions().contains::<Arc<SessionManager>>() {
-            anyhow::bail!("SessionPlugin requires Arc<SessionManager> in extensions");
-        }
-        if !ctx.push_router().contains(KICK_NT_COMMAND) {
-            anyhow::bail!("SessionPlugin requires `{KICK_NT_COMMAND}` push route");
-        }
-        Ok(())
     }
 }
 

@@ -63,7 +63,7 @@ impl HighwayTransportError {
 /// Pluggable wire transport for Highway frame uploads (HTTP, QUIC, fallback, etc.).
 ///
 /// Server discovery (`0x6ff_501`), ticket single-flight refresh, chunking, and Highway
-/// framing remain centralized in [`crate::highway::HighwayClient`].
+/// framing remain centralized in [`super::HighwayClient`].
 #[async_trait]
 pub trait HighwayTransport: Debug + Send + Sync + 'static {
     fn name(&self) -> &'static str;
