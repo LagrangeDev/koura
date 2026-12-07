@@ -13,7 +13,7 @@ use prost::Message;
 
 use crate::{
     common::{App, Bot, Context},
-    event::{Event, KickEvent, SessionExpired},
+    event::{Event, KickEvent},
     plugin::{Plugin, PluginBuilder, PluginDeps, PluginValidateContext},
 };
 
@@ -35,11 +35,7 @@ pub trait SessionBotExt {
     fn session_manager(&self) -> Option<&Arc<SessionManager>>;
     fn session(&self) -> Option<Arc<SessionData>>;
     fn is_online(&self) -> bool;
-    fn set_online(
-        &self,
-        online: bool,
-        #[cfg(feature = "opentelemetry")] reason: Option<String>,
-    );
+    fn set_online(&self, online: bool, #[cfg(feature = "opentelemetry")] reason: Option<String>);
     fn can_fast_login(&self) -> bool;
 }
 
@@ -57,11 +53,7 @@ impl SessionBotExt for Bot {
             .is_some_and(|manager| manager.is_online())
     }
 
-    fn set_online(
-        &self,
-        online: bool,
-        #[cfg(feature = "opentelemetry")] reason: Option<String>,
-    ) {
+    fn set_online(&self, online: bool, #[cfg(feature = "opentelemetry")] reason: Option<String>) {
         if let Some(manager) = self.session_manager() {
             manager.set_online(
                 online,
@@ -158,11 +150,10 @@ impl Plugin for SessionPlugin {
             Ok(())
         });
 
-        app.push_router().register_fn(EMPTY_PUSH_COMMAND, |ctx| {
+        let expired_manager = manager.clone();
+        app.push_router().register_fn(EMPTY_PUSH_COMMAND, move |ctx| {
             if ctx.packet.ret_code == -10001 {
-                ctx.emit(SessionExpired {
-                    msg: ctx.packet.extra.clone(),
-                });
+                expired_manager.handle_session_expired(ctx.bot, ctx.packet.extra.clone());
             }
             Ok(())
         });

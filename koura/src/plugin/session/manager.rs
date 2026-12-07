@@ -203,6 +203,29 @@ impl SessionManager {
         }
     }
 
+    pub(super) fn handle_session_expired(&self, bot: &Bot, msg: String) {
+        warn!(msg = %msg, "session expired, clearing credentials");
+        self.set_desired_online(false);
+
+        #[cfg(feature = "opentelemetry")]
+        let uin = self.uin();
+
+        if self.online.swap(false, Ordering::SeqCst) {
+            self.online_epoch.fetch_add(1, Ordering::SeqCst);
+            #[cfg(feature = "opentelemetry")]
+            self.metrics.online.record(
+                0,
+                &[
+                    KeyValue::new("uin", uin),
+                    KeyValue::new("reason", "session_expired"),
+                ],
+            );
+        }
+
+        self.reset_and_notify(bot);
+        bot.emit(SessionExpired { msg });
+    }
+
     pub(super) fn handle_network_disconnect(
         &self,
         bot: &Bot,
