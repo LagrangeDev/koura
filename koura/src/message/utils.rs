@@ -3,7 +3,7 @@ use std::io::Read;
 
 #[cfg(feature = "media-probe")]
 use digest::Digest;
-use koura_proto::service::v2::{FileInfo, IndexNode, MsgInfo};
+use koura_proto::service::highway::v2::{FileInfo, IndexNode, MsgInfo};
 #[cfg(feature = "media-probe")]
 use md5::Md5;
 use prost::Message;

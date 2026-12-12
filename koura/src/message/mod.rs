@@ -11,7 +11,7 @@ use anyhow::Context;
 use bytes::Bytes;
 use koura_proto::{
     message::v2::{ContentHead, Elem, MessageBody},
-    service::v2::FileInfo,
+    service::highway::v2::FileInfo,
 };
 pub use koura_types::message::{
     At, AtType, BotMessage, Element, Image, ImageFormat, MessageChain, QFace, Roshambo, SuperFace,

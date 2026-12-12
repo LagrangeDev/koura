@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use koura_macros::oidb_command;
-use koura_proto::service::v2::{
+use koura_proto::service::highway::v2::{
     ExtBizInfo, FileInfo, MsgInfo, Ntv2RichMediaResp, PicExtBizInfo, PttExtBizInfo, UploadResp,
 };
 use prost::Message;
@@ -165,7 +165,10 @@ pub(super) async fn bot_upload_private_voice(
             .await?;
     }
 
-    Ok(build_voice(voice, upload_resp.upload.msg_info.unwrap_or_default()))
+    Ok(build_voice(
+        voice,
+        upload_resp.upload.msg_info.unwrap_or_default(),
+    ))
 }
 
 pub(super) async fn bot_upload_group_voice(
@@ -193,7 +196,10 @@ pub(super) async fn bot_upload_group_voice(
             .await?;
     }
 
-    Ok(build_voice(voice, upload_resp.upload.msg_info.unwrap_or_default()))
+    Ok(build_voice(
+        voice,
+        upload_resp.upload.msg_info.unwrap_or_default(),
+    ))
 }
 
 fn build_voice(voice: LocalVoice, msg_info: MsgInfo) -> Voice {

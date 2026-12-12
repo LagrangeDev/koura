@@ -16,12 +16,12 @@ pub struct OidbError {
     pub message: String,
 }
 
-pub(crate) fn encode(command: u32, service: u32, reserved: u32, req: Bytes) -> Bytes {
+pub(crate) fn encode(command: u32, service: u32, account_type: u32, req: Bytes) -> Bytes {
     let oidb = Oidb {
         command: Some(command),
-        service: Some(service),
+        service_type: Some(service),
         body: Some(req),
-        reserved: Some(reserved),
+        account_type: Some(account_type),
         ..Default::default()
     };
     oidb.encode_to_vec().into()
@@ -32,7 +32,7 @@ pub(crate) fn decode(data: Bytes) -> anyhow::Result<Bytes> {
     if oidb.result.unwrap_or_default() != 0 {
         anyhow::bail!(OidbError {
             code: oidb.result.unwrap_or_default(),
-            message: oidb.message.unwrap_or_default(),
+            message: oidb.error_message.unwrap_or_default(),
         })
     };
     Ok(oidb.body.unwrap_or_default())
@@ -41,7 +41,7 @@ pub(crate) fn decode(data: Bytes) -> anyhow::Result<Bytes> {
 pub trait OidbCommandMarker: CommandMarker {
     const COMMAND: u32;
     const SERVICE: u32;
-    const RESERVED: u32 = 0;
+    const ACCOUNT_TYPE: u32 = 0;
 }
 
 pub trait OidbServiceRequest: OidbCommandMarker + Send + 'static {
@@ -65,7 +65,7 @@ impl<T: OidbServiceRequest> ServiceRequest for T {
         let data = encode(
             <T as OidbCommandMarker>::COMMAND,
             T::SERVICE,
-            T::RESERVED,
+            T::ACCOUNT_TYPE,
             oidb_data,
         );
         Ok(data)

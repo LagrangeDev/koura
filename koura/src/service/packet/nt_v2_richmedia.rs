@@ -1,7 +1,7 @@
 use std::net::Ipv4Addr;
 
 use bytes::Bytes;
-use koura_proto::service::v2::{
+use koura_proto::service::highway::v2::{
     C2cUserInfo, ClientMeta, CommonHead, DownloadExt, DownloadReq, ExtBizInfo, FileInfo, GroupInfo,
     IndexNode, MultiMediaReqHead, NtHighwayDomain, NtHighwayHash, NtHighwayIPv4, NtHighwayNetwork,
     Ntv2RichMediaHighwayExt, Ntv2RichMediaReq, SceneInfo, UploadInfo, UploadReq, UploadResp,

@@ -9,7 +9,7 @@ use bytes::Bytes;
 use digest::Digest;
 use koura_proto::{
     message::v2::{CommonElem, Elem},
-    service::v2::{FileInfo, FileType},
+    service::highway::v2::{FileInfo, FileType},
 };
 use koura_types::message::Voice;
 use md5::Md5;
@@ -125,7 +125,6 @@ impl LocalVoice {
         self.duration.as_secs_f32().round() as u32
     }
 
-    /// 使用已知的语音字节与时长构造 `LocalVoice`（不依赖 `media-probe` feature）
     pub fn from_parts(data: impl Into<Bytes>, duration: Duration) -> Self {
         let data = data.into();
         let size = data.len();
@@ -176,4 +175,3 @@ impl LocalVoice {
         Ok(Self::from_parts(data, duration))
     }
 }
-

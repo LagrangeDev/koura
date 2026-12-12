@@ -1,8 +1,8 @@
 use bytes::Bytes;
 use koura_macros::oidb_command;
 use koura_proto::{
-    message::v2::CustomFacePbReserve1,
-    service::v2::{
+    message::v2::ImageReserve,
+    service::highway::v2::{
         ExtBizInfo, FileInfo, MsgInfo, Ntv2RichMediaResp, PicExtBizInfo, UploadResp,
     },
 };
@@ -90,18 +90,18 @@ pub(super) async fn upload_private_image(
     uid: String,
     image: &LocalImage,
 ) -> anyhow::Result<ImageUploadResp> {
-    let reserve = CustomFacePbReserve1 {
-        sub_type: Some(image.sub_type as i32),
-        summary: image.summary.clone(),
+    let reserve = ImageReserve {
+        pic_sub_type: Some(image.sub_type),
+        text_summary: image.summary.clone(),
         ..Default::default()
     };
     let ext = ExtBizInfo {
         pic: Some(PicExtBizInfo {
             text_summary: image.summary.clone(),
             bytes_pb_reserve_c2c: Bytes::from_static(&[
-                0x08, 0x00, 0x18, 0x00, 0x20, 0x00, 0x42, 0x00, 0x50, 0x00, 0x62, 0x00, 0x92,
-                0x01, 0x00, 0x9A, 0x01, 0x00, 0xA2, 0x01, 0x0C, 0x08, 0x00, 0x12, 0x00, 0x18,
-                0x00, 0x20, 0x00, 0x28, 0x00, 0x3A, 0x00,
+                0x08, 0x00, 0x18, 0x00, 0x20, 0x00, 0x42, 0x00, 0x50, 0x00, 0x62, 0x00, 0x92, 0x01,
+                0x00, 0x9A, 0x01, 0x00, 0xA2, 0x01, 0x0C, 0x08, 0x00, 0x12, 0x00, 0x18, 0x00, 0x20,
+                0x00, 0x28, 0x00, 0x3A, 0x00,
             ])
             .into(),
             bytes_pb_reserve_troop: Some(reserve.encode_to_vec().into()),
@@ -123,18 +123,18 @@ pub(super) async fn upload_group_image(
     group: i64,
     image: &LocalImage,
 ) -> anyhow::Result<ImageUploadResp> {
-    let reserve = CustomFacePbReserve1 {
-        sub_type: Some(image.sub_type as i32),
-        summary: image.summary.clone(),
+    let reserve = ImageReserve {
+        pic_sub_type: Some(image.sub_type),
+        text_summary: image.summary.clone(),
         ..Default::default()
     };
     let ext = ExtBizInfo {
         pic: Some(PicExtBizInfo {
             text_summary: image.summary.clone(),
             bytes_pb_reserve_c2c: Bytes::from_static(&[
-                0x08, 0x00, 0x18, 0x00, 0x20, 0x00, 0x4A, 0x00, 0x50, 0x00, 0x62, 0x00, 0x92,
-                0x01, 0x00, 0x9A, 0x01, 0x00, 0xAA, 0x01, 0x0C, 0x08, 0x00, 0x12, 0x00, 0x18,
-                0x00, 0x20, 0x00, 0x28, 0x00, 0x3A, 0x00,
+                0x08, 0x00, 0x18, 0x00, 0x20, 0x00, 0x4A, 0x00, 0x50, 0x00, 0x62, 0x00, 0x92, 0x01,
+                0x00, 0x9A, 0x01, 0x00, 0xAA, 0x01, 0x0C, 0x08, 0x00, 0x12, 0x00, 0x18, 0x00, 0x20,
+                0x00, 0x28, 0x00, 0x3A, 0x00,
             ])
             .into(),
             bytes_pb_reserve_troop: Some(reserve.encode_to_vec().into()),

@@ -1,8 +1,7 @@
 use std::collections::VecDeque;
 
-use koura_proto::message::v2::{Elem, Text, TextResvAttr};
+use koura_proto::message::v2::{Elem, Text, text::TextResvAttr};
 use koura_types::message::{At, AtType};
-use prost::Message;
 
 use crate::{
     common::entity::Scene,
@@ -21,16 +20,16 @@ impl MessageEncode for At {
             },
             AtType::Specific(uin, uid) => TextResvAttr {
                 at_type: Some(2),
-                at_member_uin: Some(uin as u64),
-                at_member_uid: Some(uid),
-                at_member_tinyid: Some(0),
+                at_uin: Some(uin as u64),
+                at_nt_uid: Some(uid),
+                at_tinyid: Some(0),
                 ..Default::default()
             },
         };
         let elems = vec![Elem {
             text: Some(Text {
                 text_msg: self.display,
-                pb_reserve: Some(reserve.encode_to_vec().into()),
+                pb_reserve: Some(reserve),
                 ..Default::default()
             }),
             ..Default::default()
@@ -49,13 +48,12 @@ impl MessageDecode for At {
             .as_ref()
             .filter(|text| text.attr6_buf.is_some())
             .and_then(|text| {
-                text.pb_reserve.as_deref().map(|reserve| {
-                    let reserve = TextResvAttr::decode(reserve)?;
+                text.pb_reserve.as_ref().map(|reserve| {
                     let at_type = match reserve.at_type {
                         Some(1) => AtType::All,
                         Some(2) => AtType::Specific(
-                            reserve.at_member_uin() as i64,
-                            reserve.at_member_uid().to_string(),
+                            reserve.at_uin() as i64,
+                            reserve.at_nt_uid().to_string(),
                         ),
                         other => return Err(anyhow::anyhow!("unknown at_type: {:?}", other)),
                     };

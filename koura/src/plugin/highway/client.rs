@@ -13,7 +13,7 @@ use arc_swap::ArcSwap;
 use bytes::Bytes;
 use futures_util::{TryStreamExt, stream};
 use jiff::Timestamp;
-use koura_proto::service::v2::{
+use koura_proto::service::highway::v2::{
     DataHighwayHead, LoginSigHead, ReqDataHighwayHead, RespDataHighwayHead, SegHead,
 };
 use md5::{Digest, Md5};

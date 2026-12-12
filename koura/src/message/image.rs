@@ -9,7 +9,7 @@ use bytes::Bytes;
 use digest::Digest;
 use koura_proto::{
     message::v2::{CommonElem, Elem},
-    service::v2::{FileInfo, FileType},
+    service::highway::v2::{FileInfo, FileType},
 };
 use koura_types::message::{Image, ImageFormat};
 use md5::Md5;
@@ -81,16 +81,19 @@ impl MessageDecode for Image {
         _scene: &Scene,
     ) -> anyhow::Result<Option<Self>> {
         if let Some(custom_face) = elem.custom_face.as_ref() {
-            let pbres = custom_face.pb_reserve.clone().unwrap_or_default();
+            let pbres = custom_face.pb_reserve.as_ref();
             Ok(Some(Self {
-                name: custom_face.file_path().to_string(),
-                file_uuid: String::new(),
-                sub_type: pbres.sub_type.unwrap_or_default() as u32,
-                summary: pbres.summary.unwrap_or_default(),
-                md5: custom_face.md5().try_into()?,
+                name: custom_face.file_uuid().to_string(),
+                file_uuid: custom_face.file_uuid().to_string(),
+                sub_type: pbres.map(|p| p.pic_sub_type()).unwrap_or_default(),
+                summary: pbres
+                    .and_then(|p| p.text_summary.as_deref())
+                    .unwrap_or_default()
+                    .to_owned(),
+                md5: custom_face.file_md5().try_into()?,
                 sha1: Default::default(),
-                width: custom_face.width() as u32,
-                height: custom_face.height() as u32,
+                width: custom_face.pic_width() as u32,
+                height: custom_face.pic_height() as u32,
                 opaque: None,
             }))
         } else {
@@ -193,7 +196,6 @@ impl RichMediaExt for LocalImage {
 }
 
 impl LocalImage {
-    /// 使用已知的图片字节与元数据构造 `LocalImage`（不依赖 `media-probe` feature）
     pub fn from_parts(
         data: impl Into<Bytes>,
         width: u32,
@@ -226,7 +228,13 @@ impl LocalImage {
                 let file = std::fs::File::open(&path)?;
                 let mut reader = BufReader::new(file);
                 let meta = koura_media::image::probe_reader(&mut reader)
-                    .map(|meta| (image_format_from_media(meta.format), meta.width, meta.height))
+                    .map(|meta| {
+                        (
+                            image_format_from_media(meta.format),
+                            meta.width,
+                            meta.height,
+                        )
+                    })
                     .unwrap_or_else(|err| {
                         tracing::warn!(
                             path = %path.display(),
@@ -262,7 +270,13 @@ impl LocalImage {
     pub fn from_bytes(data: impl Into<Bytes>) -> Self {
         let data = data.into();
         let (format, width, height) = koura_media::image::probe_bytes(&data)
-            .map(|meta| (image_format_from_media(meta.format), meta.width, meta.height))
+            .map(|meta| {
+                (
+                    image_format_from_media(meta.format),
+                    meta.width,
+                    meta.height,
+                )
+            })
             .unwrap_or_else(|err| {
                 tracing::warn!(
                     error = %err,
@@ -274,12 +288,22 @@ impl LocalImage {
         Self::from_parts(data, width, height, format)
     }
 
-    /// 0 -> 图片
-    ///
-    /// 1 -> 动画表情
+    /// | 值  | 含义      |
+    /// | -- | ------- |
+    /// | 0  | 普通图片    |
+    /// | 1  | 收藏表情    |
+    /// | 2  | 热图      |
+    /// | 3  | 斗图      |
+    /// | 4  | Mario   |
+    /// | 5  | QQ空间来源  |
+    /// | 7  | 推荐来源    |
+    /// | 8  | 自拍表情    |
+    /// | 9  | 商业广告    |
+    /// | 11 | 相册 GIF  |
+    /// | 12 | 标签页搜索   |
+    /// | 13 | 热搜／热词搜索 |
     pub fn sub_type(mut self, sub_type: u32) -> Self {
         self.sub_type = sub_type;
         self
     }
 }
-

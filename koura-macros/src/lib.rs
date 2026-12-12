@@ -23,8 +23,8 @@ pub fn command(attr: TokenStream, item: TokenStream) -> TokenStream {
         .into()
 }
 
-/// OIDB command marker: `#[oidb_command(command, service, reserved = 1, crate = my_core)]`.
-/// `reserved` 和 `crate` 均为可选参数。
+/// OIDB command marker: `#[oidb_command(command, service, account_type = 1, crate = my_core)]`.
+/// `account_type` 和 `crate` 均为可选参数。
 #[proc_macro_attribute]
 pub fn oidb_command(attr: TokenStream, item: TokenStream) -> TokenStream {
     command::expand_oidb_command(attr, item)

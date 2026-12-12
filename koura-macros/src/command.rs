@@ -9,7 +9,7 @@ use syn::{
 use crate::path::resolve_crate_path;
 
 mod kw {
-    syn::custom_keyword!(reserved);
+    syn::custom_keyword!(account_type);
 }
 
 struct CommandArgs {
@@ -65,7 +65,7 @@ fn expand_command_tokens(
 struct OidbCommandArgs {
     command: u32,
     sub_command: u32,
-    reserved: Option<u32>,
+    account_type: Option<u32>,
     crate_path: Option<Path>,
 }
 
@@ -74,7 +74,7 @@ impl Parse for OidbCommandArgs {
         let command_lit: LitInt = input.parse()?;
         let _ = input.parse::<Token![,]>()?;
         let sub_command_lit: LitInt = input.parse()?;
-        let mut reserved = None;
+        let mut account_type = None;
         let mut crate_path = None;
 
         while !input.is_empty() {
@@ -82,12 +82,12 @@ impl Parse for OidbCommandArgs {
             if input.is_empty() {
                 break;
             }
-            if input.peek(kw::reserved) {
-                let _ = input.parse::<kw::reserved>()?;
+            if input.peek(kw::account_type) {
+                let _ = input.parse::<kw::account_type>()?;
                 let _ = input.parse::<Token![=]>()?;
                 let value: LitInt = input.parse()?;
-                if reserved.replace(value.base10_parse()?).is_some() {
-                    return Err(input.error("duplicate `reserved` argument"));
+                if account_type.replace(value.base10_parse()?).is_some() {
+                    return Err(input.error("duplicate `account_type` argument"));
                 }
             } else if input.peek(Token![crate]) {
                 let _ = input.parse::<Token![crate]>()?;
@@ -97,14 +97,14 @@ impl Parse for OidbCommandArgs {
                     return Err(input.error("duplicate `crate` argument"));
                 }
             } else {
-                return Err(input.error("expected `reserved = ...` or `crate = ...`"));
+                return Err(input.error("expected `account_type = ...` or `crate = ...`"));
             }
         }
 
         Ok(Self {
             command: command_lit.base10_parse()?,
             sub_command: sub_command_lit.base10_parse()?,
-            reserved,
+            account_type,
             crate_path,
         })
     }
@@ -135,8 +135,8 @@ fn expand_oidb_command_tokens(
 
     let command_val = oidb_command_args.command;
     let sub_command_val = oidb_command_args.sub_command;
-    let reserved_impl = match oidb_command_args.reserved {
-        Some(value) => quote! { const RESERVED: u32 = #value; },
+    let account_type_impl = match oidb_command_args.account_type {
+        Some(value) => quote! { const ACCOUNT_TYPE: u32 = #value; },
         None => quote! {},
     };
 
@@ -150,7 +150,7 @@ fn expand_oidb_command_tokens(
         impl #impl_generics #krate::service::OidbCommandMarker for #struct_name #ty_generics #where_clause {
             const COMMAND: u32 = #command_val;
             const SERVICE: u32 = #sub_command_val;
-            #reserved_impl
+            #account_type_impl
         }
     };
     Ok(expand)
@@ -239,17 +239,17 @@ mod tests {
         let args: OidbCommandArgs = parse2(quote!(4660, 1)).unwrap();
         assert_eq!(args.command, 4660);
         assert_eq!(args.sub_command, 1);
-        assert_eq!(args.reserved, None);
+        assert_eq!(args.account_type, None);
         assert!(args.crate_path.is_none());
     }
 
     #[test]
-    fn oidb_command_args_parse_reserved_and_crate_override() {
+    fn oidb_command_args_parse_account_type_and_crate_override() {
         let args: OidbCommandArgs =
-            parse2(quote!(0x1234, 1, reserved = 2, crate = custom::core)).unwrap();
+            parse2(quote!(0x1234, 1, account_type = 2, crate = custom::core)).unwrap();
         assert_eq!(args.command, 4660);
         assert_eq!(args.sub_command, 1);
-        assert_eq!(args.reserved, Some(2));
+        assert_eq!(args.account_type, Some(2));
         assert!(args.crate_path.is_some());
     }
 
@@ -269,20 +269,20 @@ mod tests {
         assert!(expanded.contains("my_koura :: service :: OidbCommandMarker"));
         assert!(expanded.contains("const COMMAND : u32 = 4660"));
         assert!(expanded.contains("const SERVICE : u32 = 7"));
-        assert!(!expanded.contains("const RESERVED"));
+        assert!(!expanded.contains("const ACCOUNT_TYPE"));
     }
 
     #[test]
-    fn oidb_command_tokens_generate_reserved_override() {
+    fn oidb_command_tokens_generate_account_type_override() {
         let input_struct: ItemStruct = parse_quote! {
             pub struct OidbFetch;
         };
-        let args: OidbCommandArgs = parse2(quote!(4660, 7, reserved = 1)).unwrap();
+        let args: OidbCommandArgs = parse2(quote!(4660, 7, account_type = 1)).unwrap();
         let krate = quote!(crate);
 
         let expanded = expand_oidb_command_tokens(&input_struct, &args, &krate)
             .unwrap()
             .to_string();
-        assert!(expanded.contains("const RESERVED : u32 = 1"));
+        assert!(expanded.contains("const ACCOUNT_TYPE : u32 = 1"));
     }
 }

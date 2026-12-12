@@ -28,7 +28,7 @@ pub struct SuperFace {
     pub face_id: u32,
     /// 猜拳和掷骰子的值
     pub result_id: Option<String>,
-    pub sticker_type: Option<i32>,
+    pub sticker_type: Option<u32>,
     pub display: Option<String>,
 }
 

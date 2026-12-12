@@ -8,7 +8,7 @@ use crate::{
     service::{OidbServiceRequest, PacketEnv, ServiceContext},
 };
 
-#[oidb_command(0x496, 0, reserved = 1)]
+#[oidb_command(0x496, 0, account_type = 1)]
 struct GetRobotUinRangeReq;
 
 struct GetRobotUinRangeResp {

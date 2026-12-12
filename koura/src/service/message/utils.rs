@@ -1,4 +1,4 @@
-use koura_proto::service::v2::{IndexNode, MsgInfo, Ntv2RichMediaResp};
+use koura_proto::service::highway::v2::{IndexNode, MsgInfo, Ntv2RichMediaResp};
 use prost::Message;
 
 pub(crate) fn parse_download_url(download_resp: Ntv2RichMediaResp) -> anyhow::Result<String> {
@@ -18,10 +18,7 @@ pub(crate) fn parse_download_url(download_resp: Ntv2RichMediaResp) -> anyhow::Re
     ))
 }
 
-pub(crate) fn extract_index_node(
-    opaque: Option<&[u8]>,
-    index: usize,
-) -> anyhow::Result<IndexNode> {
+pub(crate) fn extract_index_node(opaque: Option<&[u8]>, index: usize) -> anyhow::Result<IndexNode> {
     let bytes = opaque.ok_or_else(|| anyhow::anyhow!("missing opaque msg_info payload"))?;
     let msg_info = MsgInfo::decode(bytes)?;
     msg_info
@@ -32,4 +29,3 @@ pub(crate) fn extract_index_node(
         .index
         .ok_or_else(|| anyhow::anyhow!("Message info index is empty"))
 }
-

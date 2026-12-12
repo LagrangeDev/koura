@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use koura_macros::oidb_command;
-use koura_proto::service::v2::{DownloadExt, IndexNode, Ntv2RichMediaResp};
+use koura_proto::service::highway::v2::{DownloadExt, IndexNode, Ntv2RichMediaResp};
 use prost::Message;
 
 use crate::{
