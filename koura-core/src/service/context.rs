@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use arc_swap::ArcSwap;
-use koura_types::AppInfo;
+use koura_types::{AppInfo, DeviceInfo};
 use tokio::time;
 
 use crate::{
@@ -15,6 +15,7 @@ use crate::{
 #[derive(Debug)]
 pub struct ServiceContext {
     app_info: Arc<AppInfo>,
+    device_info: Arc<DeviceInfo>,
     sso_auth: Arc<ArcSwap<SsoAuth>>,
     extensions: Arc<Extensions>,
     sign: Box<dyn Sign>,
@@ -25,6 +26,7 @@ pub struct ServiceContext {
 impl ServiceContext {
     pub(crate) fn new(
         app_info: Arc<AppInfo>,
+        device_info: Arc<DeviceInfo>,
         sso_auth: Arc<ArcSwap<SsoAuth>>,
         extensions: Arc<Extensions>,
         sign: Box<dyn Sign>,
@@ -33,6 +35,7 @@ impl ServiceContext {
     ) -> Self {
         Self {
             app_info,
+            device_info,
             sso_auth,
             extensions,
             sign,
@@ -43,6 +46,10 @@ impl ServiceContext {
 
     pub fn app_info(&self) -> &AppInfo {
         &self.app_info
+    }
+
+    pub fn device_info(&self) -> &DeviceInfo {
+        &self.device_info
     }
 
     pub fn sso_auth(&self) -> Arc<SsoAuth> {
@@ -91,6 +98,7 @@ impl ServiceContext {
         let auth = self.sso_auth.load_full();
         let env = PacketEnv {
             app_info: &self.app_info,
+            device_info: &self.device_info,
             auth: &auth,
             extensions: &self.extensions,
         };
@@ -102,6 +110,7 @@ impl ServiceContext {
             seq,
             body: &data,
             app_info: &self.app_info,
+            device_info: &self.device_info,
             auth: &auth,
             extensions: &self.extensions,
             service: self,
@@ -135,6 +144,7 @@ impl ServiceContext {
         let resp_auth = self.sso_auth.load_full();
         let resp_env = PacketEnv {
             app_info: &self.app_info,
+            device_info: &self.device_info,
             auth: &resp_auth,
             extensions: &self.extensions,
         };

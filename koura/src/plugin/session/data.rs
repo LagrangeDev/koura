@@ -1,10 +1,6 @@
 use ahash::AHashMap;
 use bytes::Bytes;
 use md5::{Digest, Md5};
-use rand::{
-    RngExt,
-    distr::{Distribution, StandardUniform},
-};
 use serde::{Deserialize, Serialize};
 
 use crate::common::SsoAuth;
@@ -15,34 +11,6 @@ const MAGIC_LEN: usize = SESSION_MAGIC.len();
 const VERSION_LEN: usize = 2;
 const CHECKSUM_LEN: usize = 16;
 const HEADER_LEN: usize = MAGIC_LEN + VERSION_LEN + CHECKSUM_LEN;
-
-/// Persistent device identity fields bound to a [`SessionData`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct DeviceInfo {
-    pub guid: [u8; 16],
-    pub android_id: String,
-    pub qimei: String,
-    pub device_name: String,
-}
-
-impl DeviceInfo {
-    pub fn random() -> Self {
-        rand::random()
-    }
-}
-
-impl Distribution<DeviceInfo> for StandardUniform {
-    fn sample<R: RngExt + ?Sized>(&self, rng: &mut R) -> DeviceInfo {
-        let android_id: [u8; 8] = rng.random();
-        DeviceInfo {
-            guid: rng.random(),
-            android_id: hex::encode(android_id),
-            qimei: String::new(),
-            device_name: format!("Lagrange-{:06X}", rng.random::<u32>()),
-        }
-    }
-}
 
 /// Persistent account profile information populated after login.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,19 +49,18 @@ pub(crate) struct WLoginSigs {
 
 /// Pure, value-semantics snapshot of persistent session state.
 ///
-/// Contains only serializable device, account, and wtlogin credential data — no runtime locks,
-/// no ephemeral login handshake state, and no direct I/O coupling.
+/// Contains only serializable account and wtlogin credential data — no device identity,
+/// no runtime locks, no ephemeral login handshake state, and no direct I/O coupling.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SessionData {
-    pub device: DeviceInfo,
     pub account: AccountInfo,
     pub(crate) sigs: WLoginSigs,
 }
 
 impl SessionData {
     pub fn new() -> Self {
-        rand::random()
+        Self::default()
     }
 
     pub fn uin(&self) -> i64 {
@@ -112,14 +79,13 @@ impl SessionData {
         SsoAuth {
             uin: self.account.uin,
             uid: self.account.uid.clone(),
-            guid: self.device.guid,
             a2: self.sigs.a2.clone(),
             d2: self.sigs.d2.clone(),
             d2_key: self.sigs.d2_key,
         }
     }
 
-    /// Clears account profile and login credentials while preserving device identity.
+    /// Clears account profile and login credentials.
     pub fn clear_credentials(&mut self) {
         self.account = AccountInfo::default();
         self.sigs = WLoginSigs::default();
@@ -185,16 +151,6 @@ impl SessionData {
     }
 }
 
-impl Distribution<SessionData> for StandardUniform {
-    fn sample<R: RngExt + ?Sized>(&self, rng: &mut R) -> SessionData {
-        SessionData {
-            device: rng.random(),
-            account: AccountInfo::default(),
-            sigs: WLoginSigs::default(),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,7 +182,6 @@ mod tests {
         let auth = decoded.to_sso_auth();
         assert_eq!(auth.uin, 123456789);
         assert_eq!(auth.uid, "u_test_uid");
-        assert_eq!(auth.guid, data.device.guid);
         assert_eq!(auth.a2, Bytes::from_static(b"a2-token"));
         assert_eq!(auth.d2, Bytes::from_static(b"d2-token"));
         assert_eq!(auth.d2_key, [7u8; 16]);
@@ -292,7 +247,6 @@ mod tests {
         raw.extend_from_slice(&payload);
 
         let decoded = SessionData::decode_bytes(&raw).expect("schema evolution should succeed");
-        assert_eq!(decoded.device.guid, [0xAB; 16]);
         assert_eq!(decoded.account.uin, 0);
         assert!(!decoded.can_fast_login());
     }

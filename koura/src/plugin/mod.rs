@@ -17,8 +17,8 @@ pub use koura_core::plugin::{
 };
 pub use message::MessagePlugin;
 pub use session::{
-    AccountInfo, AppSessionExt, DeviceInfo, FileSessionStore, SessionBotExt, SessionData,
-    SessionManager, SessionPlugin, SessionUpdated,
+    AccountInfo, AppSessionExt, FileSessionStore, SessionBotExt, SessionData, SessionManager,
+    SessionPlugin, SessionUpdated,
 };
 
 use crate::common::BotBuilder;
@@ -94,15 +94,12 @@ mod tests {
 
     use super::*;
     use crate::{
-        common::{AppInfo, Bot, Protocol, Sig, WtLoginSdkInfo},
+        common::{AppInfo, Bot, DeviceInfo, Protocol, Sig, WtLoginSdkInfo},
         utils::InternedStr,
     };
 
     fn test_app_info() -> AppInfo {
         AppInfo {
-            os: "Test".into(),
-            vendor_os: "test".into(),
-            kernel: "Test".into(),
             current_version: "1.0.0".into(),
             pt_version: "2.0.0".into(),
             sso_version: 23,
@@ -123,9 +120,13 @@ mod tests {
         }
     }
 
+    fn test_device_info() -> DeviceInfo {
+        DeviceInfo::random("Test", "", "", "test")
+    }
+
     #[test]
     fn heartbeat_always_builds_after_session_regardless_of_registration_order() {
-        let order = Bot::builder(test_app_info())
+        let order = Bot::builder(test_app_info(), test_device_info())
             .plugin(HeartbeatPlugin::new())
             .plugin(SessionPlugin::default())
             .validate_plugins()
@@ -136,7 +137,7 @@ mod tests {
 
     #[test]
     fn heartbeat_can_run_without_session_plugin() {
-        let order = Bot::builder(test_app_info())
+        let order = Bot::builder(test_app_info(), test_device_info())
             .plugin(HeartbeatPlugin::new())
             .validate_plugins()
             .unwrap();
@@ -148,13 +149,19 @@ mod tests {
     fn standard_plugins_validate_and_custom_uid_resolver_works() {
         struct CustomResolver;
         impl UidResolver for CustomResolver {
-            fn resolve_uid(&self, _uin: i64) -> Option<InternedStr> { None }
-            fn resolve_uin(&self, _uid: &str) -> Option<i64> { None }
+            fn resolve_uid(&self, _uin: i64) -> Option<InternedStr> {
+                None
+            }
+            fn resolve_uin(&self, _uid: &str) -> Option<i64> {
+                None
+            }
         }
 
         struct CustomResolverPlugin;
         impl Plugin for CustomResolverPlugin {
-            fn name(&self) -> &'static str { "custom.resolver" }
+            fn name(&self) -> &'static str {
+                "custom.resolver"
+            }
             fn declare(&self, deps: &mut PluginDeps) {
                 deps.provides::<Arc<dyn UidResolver>>();
             }
@@ -167,7 +174,9 @@ mod tests {
 
         struct NeedsUidResolver;
         impl Plugin for NeedsUidResolver {
-            fn name(&self) -> &'static str { "needs.uid_resolver" }
+            fn name(&self) -> &'static str {
+                "needs.uid_resolver"
+            }
             fn declare(&self, deps: &mut PluginDeps) {
                 deps.requires_extension::<Arc<dyn UidResolver>>();
             }
@@ -177,7 +186,7 @@ mod tests {
             }
         }
 
-        let order = Bot::builder(test_app_info())
+        let order = Bot::builder(test_app_info(), test_device_info())
             .plugin(NeedsUidResolver)
             .plugins(StandardPlugins::new().disable::<CachePlugin>())
             .plugin(CustomResolverPlugin)
@@ -185,8 +194,10 @@ mod tests {
             .unwrap();
 
         let resolver_pos = order.iter().position(|&n| n == "custom.resolver").unwrap();
-        let consumer_pos = order.iter().position(|&n| n == "needs.uid_resolver").unwrap();
+        let consumer_pos = order
+            .iter()
+            .position(|&n| n == "needs.uid_resolver")
+            .unwrap();
         assert!(resolver_pos < consumer_pos);
     }
 }
-

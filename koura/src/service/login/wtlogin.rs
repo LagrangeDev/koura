@@ -64,7 +64,7 @@ impl ServiceRequest for LoginReq {
         let manager = require_session_manager_from_ext(env.extensions)?;
         let snapshot = manager.snapshot();
         let ecdh = manager.ecdh();
-        let data = wt_login::build_oicq_09(env.app_info, &snapshot, ecdh);
+        let data = wt_login::build_oicq_09(env.app_info, env.device_info, &snapshot, ecdh);
         Ok(data)
     }
 

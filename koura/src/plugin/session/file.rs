@@ -73,7 +73,7 @@ impl FileSessionStore {
         Ok(())
     }
 
-    /// Loads an existing [`SessionData`] from disk, or initializes and saves a fresh random one
+    /// Loads an existing [`SessionData`] from disk, or initializes and saves a fresh empty one
     /// when the file does not yet exist.
     pub async fn load_or_init(&self) -> anyhow::Result<SessionData> {
         if let Some(existing) = self.load().await? {

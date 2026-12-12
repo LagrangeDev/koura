@@ -133,6 +133,7 @@ impl ServiceRequest for TransEmpReq31 {
             self.unusual_sig.as_ref(),
             self.qrcode_size,
             env.app_info,
+            env.device_info,
             &snapshot,
             manager.ecdh(),
         ))

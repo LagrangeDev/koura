@@ -3,7 +3,7 @@ use std::fmt::Debug;
 use async_trait::async_trait;
 use bytes::Bytes;
 pub use koura_proto::common::v2::SsoSecureInfo;
-use koura_types::AppInfo;
+use koura_types::{AppInfo, DeviceInfo};
 
 use crate::{Extensions, ServiceContext, SsoAuth};
 
@@ -13,6 +13,7 @@ pub struct SignContext<'a> {
     pub seq: i32,
     pub body: &'a Bytes,
     pub app_info: &'a AppInfo,
+    pub device_info: &'a DeviceInfo,
     pub auth: &'a SsoAuth,
     pub extensions: &'a Extensions,
     pub service: &'a ServiceContext,

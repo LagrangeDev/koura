@@ -14,7 +14,7 @@ use arc_swap::ArcSwap;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use koura_proto::common::v2::SsoSecureInfo;
-use koura_types::AppInfo;
+use koura_types::{AppInfo, DeviceInfo};
 #[cfg(feature = "opentelemetry")]
 use opentelemetry::{InstrumentationScope, KeyValue, global, metrics::Counter};
 use thiserror::Error;
@@ -124,6 +124,7 @@ impl PacketMetrics {
 
 pub(crate) struct PacketContext {
     app_info: Arc<AppInfo>,
+    device_info: Arc<DeviceInfo>,
     sso_auth: Arc<ArcSwap<SsoAuth>>,
     sequence: AtomicI32,
     config: NetworkConfig,
@@ -150,6 +151,7 @@ impl Debug for PacketContext {
 impl PacketContext {
     pub(crate) async fn connect_with(
         app_info: Arc<AppInfo>,
+        device_info: Arc<DeviceInfo>,
         sso_auth: Arc<ArcSwap<SsoAuth>>,
         event: Arc<EventContext>,
         config: NetworkConfig,
@@ -171,6 +173,7 @@ impl PacketContext {
             connector,
             config: config.clone(),
             app_info: app_info.clone(),
+            device_info: device_info.clone(),
             sso_auth: sso_auth.clone(),
             event,
             send_rx,
@@ -187,6 +190,7 @@ impl PacketContext {
         Ok((
             Self {
                 app_info,
+                device_info,
                 sso_auth,
                 sequence,
                 config,
@@ -242,9 +246,10 @@ impl PacketContext {
         }
 
         let app_info = self.app_info.deref();
+        let device_info = self.device_info.deref();
         let auth = self.sso_auth.load();
 
-        let data = sso_packet.encode(metadata, app_info, auth.as_ref(), secure_info);
+        let data = sso_packet.encode(metadata, app_info, device_info, auth.as_ref(), secure_info);
         let seq = sso_packet.sequence;
         let command = sso_packet.command;
         let packet_len = sso_packet.data.len();
@@ -294,6 +299,7 @@ struct PacketActor {
     connector: TcpConnector,
     config: NetworkConfig,
     app_info: Arc<AppInfo>,
+    device_info: Arc<DeviceInfo>,
     sso_auth: Arc<ArcSwap<SsoAuth>>,
     event: Arc<EventContext>,
 
@@ -563,8 +569,12 @@ impl PacketActor {
                         let _ = sender.send(Ok(pkt));
                     }
                     None => {
-                        if let Err(e) = self.event.decode(pkt, self.app_info.deref(), auth.as_ref())
-                        {
+                        if let Err(e) = self.event.decode(
+                            pkt,
+                            self.app_info.deref(),
+                            self.device_info.deref(),
+                            auth.as_ref(),
+                        ) {
                             error!(err = ?e, "failed to decode packet");
                         }
                     }

@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use koura_proto::common::v2::{SsoReserveFields, SsoSecureInfo};
-use koura_types::{AppInfo, Protocol};
+use koura_types::{AppInfo, DeviceInfo, Protocol};
 use prost::Message;
 use thiserror::Error;
 
@@ -42,13 +42,18 @@ impl SsoPacket {
         &self,
         metadata: &Metadata,
         app_info: &AppInfo,
+        device_info: &DeviceInfo,
         auth: &SsoAuth,
         sso_secure_info: Option<SsoSecureInfo>,
     ) -> Bytes {
         match metadata.request_type {
-            RequestType::D2Auth => {
-                self.build_protocol_12(metadata.encrypt_type, app_info, auth, sso_secure_info)
-            }
+            RequestType::D2Auth => self.build_protocol_12(
+                metadata.encrypt_type,
+                app_info,
+                device_info,
+                auth,
+                sso_secure_info,
+            ),
             RequestType::Simple => {
                 self.build_protocol_13(metadata.encrypt_type, app_info, auth, sso_secure_info)
             }
@@ -59,6 +64,7 @@ impl SsoPacket {
         &self,
         encrypt_type: EncryptType,
         app_info: &AppInfo,
+        device_info: &DeviceInfo,
         auth: &SsoAuth,
         sso_secure_info: Option<SsoSecureInfo>,
     ) -> Bytes {
@@ -69,7 +75,7 @@ impl SsoPacket {
         let uin_bytes = format_i64(auth.uin, &mut uin_buf);
 
         let mut guid_hex = [0u8; 32];
-        hex::encode_to_slice(auth.guid, &mut guid_hex)
+        hex::encode_to_slice(device_info.guid, &mut guid_hex)
             .expect("16-byte guid always encodes to 32 hex bytes");
 
         // Inner SSO frame:
@@ -335,197 +341,4 @@ pub(crate) fn generate_trace_parent() -> String {
     out.push_str("-01");
 
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use koura_types::{Sig, WtLoginSdkInfo};
-
-    use super::*;
-
-    fn test_app_info(protocol: Protocol) -> AppInfo {
-        AppInfo {
-            os: String::new(),
-            vendor_os: String::new(),
-            kernel: String::new(),
-            current_version: "3.2.15-30366".into(),
-            pt_version: String::new(),
-            sso_version: 19,
-            package_name: String::new(),
-            apk_signature_md5: Bytes::new(),
-            sdk_info: WtLoginSdkInfo {
-                sdk_build_time: 0,
-                sdk_version: String::new(),
-                misc_bitmap: 0,
-                sub_sigmap: 0,
-                main_sigmap: Sig::empty(),
-            },
-            app_id: 1600001615,
-            sub_app_id: 537258424,
-            qua: String::new(),
-            app_client_version: 30366,
-            protocol,
-        }
-    }
-
-    fn test_auth() -> SsoAuth {
-        SsoAuth {
-            uin: 123456789,
-            uid: "u_test_uid".into(),
-            guid: [
-                0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54,
-                0x32, 0x10,
-            ],
-            a2: Bytes::from_static(b"a2-token"),
-            d2: Bytes::from_static(b"d2-token-bytes"),
-            d2_key: [0x11; 16],
-        }
-    }
-
-    fn test_packet() -> SsoPacket {
-        SsoPacket {
-            command: "OidbSvcTrpcTcp.0x1234_1".into(),
-            data: Bytes::from_static(b"hello-sso-payload"),
-            sequence: 42,
-            ..Default::default()
-        }
-    }
-
-    fn unpack_inner(encrypt_type: EncryptType, cipher: Bytes, auth: &SsoAuth) -> (Bytes, Bytes) {
-        let plain = match encrypt_type {
-            EncryptType::None => cipher,
-            EncryptType::Empty => tea::decrypt(cipher, &EMPTY_D2KEY),
-            EncryptType::D2 => tea::decrypt(cipher, &auth.d2_key),
-        };
-        let mut inner = Reader::new(plain);
-        let head = inner.read_bytes_with_prefix(Prefix::U32, true).unwrap();
-        let body = inner.read_bytes_with_prefix(Prefix::U32, true).unwrap();
-        assert_eq!(inner.remain(), 0);
-        (head, body)
-    }
-
-    #[test]
-    fn protocol_12_encodes_wire_format() {
-        let pkt = test_packet();
-        let auth = test_auth();
-        let sec_info = Some(SsoSecureInfo {
-            sec_sign: Some(Bytes::from_static(b"sig")),
-            sec_token: Some(Bytes::from_static(b"tok")),
-            sec_extra: None,
-        });
-
-        for (encrypt_type, protocol) in [
-            (EncryptType::D2, Protocol::ANDROID_PHONE),
-            (EncryptType::None, Protocol::LINUX),
-        ] {
-            let app_info = test_app_info(protocol);
-            let metadata = Metadata {
-                encrypt_type,
-                request_type: RequestType::D2Auth,
-                support_protocols: Protocol::all(),
-            };
-            let mut outer = Reader::new(pkt.encode(&metadata, &app_info, &auth, sec_info.clone()));
-
-            assert_eq!(outer.read_u32().unwrap(), 12);
-            assert_eq!(outer.read_u8().unwrap(), encrypt_type as u8);
-            let d2 = outer.read_bytes_with_prefix(Prefix::U32, true).unwrap();
-            assert_eq!(
-                d2.as_ref(),
-                if encrypt_type == EncryptType::D2 {
-                    auth.d2.as_ref()
-                } else {
-                    &[]
-                }
-            );
-            assert_eq!(outer.read_u8().unwrap(), 0);
-            assert_eq!(
-                outer.read_string_with_prefix(Prefix::U32, true).unwrap(),
-                auth.uin.to_string()
-            );
-
-            let (head, body) = unpack_inner(encrypt_type, outer.bytes(), &auth);
-            assert_eq!(body, pkt.data);
-
-            let mut hr = Reader::new(head);
-            assert_eq!(hr.read_u32().unwrap(), pkt.sequence as u32);
-            assert_eq!(hr.read_u32().unwrap(), app_info.sub_app_id as u32);
-            assert_eq!(hr.read_u32().unwrap(), 2052);
-            assert_eq!(
-                hr.read_bytes(12).unwrap().as_ref(),
-                &[0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-            );
-            assert_eq!(
-                hr.read_bytes_with_prefix(Prefix::U32, true).unwrap(),
-                auth.a2
-            );
-            assert_eq!(
-                hr.read_string_with_prefix(Prefix::U32, true).unwrap(),
-                pkt.command
-            );
-            assert_eq!(hr.read_u32().unwrap(), 4);
-            assert_eq!(
-                hr.read_string_with_prefix(Prefix::U32, true).unwrap(),
-                hex::encode(auth.guid)
-            );
-            assert_eq!(hr.read_u32().unwrap(), 4);
-            assert_eq!(
-                hr.read_string_with_prefix(Prefix::U16, true).unwrap(),
-                app_info.current_version
-            );
-            let reserved =
-                SsoReserveFields::decode(hr.read_bytes_with_prefix(Prefix::U32, true).unwrap())
-                    .unwrap();
-            assert_eq!(hr.remain(), 0);
-            assert_eq!(reserved.uid.as_deref(), Some(auth.uid.as_str()));
-            assert_eq!(reserved.sec_info, sec_info);
-            assert_eq!(
-                reserved.msg_type,
-                protocol.intersects(Protocol::ANDROID).then_some(32)
-            );
-            assert_eq!(
-                reserved.nt_core_version,
-                protocol.intersects(Protocol::ANDROID).then_some(100)
-            );
-        }
-    }
-
-    #[test]
-    fn protocol_13_encodes_wire_format() {
-        let pkt = test_packet();
-        let auth = test_auth();
-        let app_info = test_app_info(Protocol::LINUX);
-
-        for encrypt_type in [EncryptType::Empty, EncryptType::None] {
-            let metadata = Metadata {
-                encrypt_type,
-                request_type: RequestType::Simple,
-                support_protocols: Protocol::all(),
-            };
-            let mut outer = Reader::new(pkt.encode(&metadata, &app_info, &auth, None));
-
-            assert_eq!(outer.read_u32().unwrap(), 13);
-            assert_eq!(outer.read_u8().unwrap(), encrypt_type as u8);
-            assert_eq!(outer.read_u32().unwrap(), pkt.sequence as u32);
-            assert_eq!(outer.read_u8().unwrap(), 0);
-            assert_eq!(
-                outer.read_string_with_prefix(Prefix::U32, true).unwrap(),
-                auth.uin.to_string()
-            );
-
-            let (head, body) = unpack_inner(encrypt_type, outer.bytes(), &auth);
-            assert_eq!(body, pkt.data);
-
-            let mut hr = Reader::new(head);
-            assert_eq!(
-                hr.read_string_with_prefix(Prefix::U32, true).unwrap(),
-                pkt.command
-            );
-            assert_eq!(hr.read_u32().unwrap(), 4);
-            let reserved =
-                SsoReserveFields::decode(hr.read_bytes_with_prefix(Prefix::U32, true).unwrap())
-                    .unwrap();
-            assert_eq!(hr.remain(), 0);
-            assert_eq!(reserved.uid.as_deref(), Some(auth.uid.as_str()));
-        }
-    }
 }

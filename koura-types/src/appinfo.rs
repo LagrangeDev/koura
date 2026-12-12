@@ -4,9 +4,6 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppInfo {
-    pub os: String,
-    pub vendor_os: String,
-    pub kernel: String,
     pub current_version: String,
     pub pt_version: String,
     pub sso_version: i32,

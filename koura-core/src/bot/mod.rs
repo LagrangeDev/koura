@@ -11,7 +11,7 @@ use std::{
 };
 
 pub use app::{App, Context};
-use koura_types::{AppInfo, Event, InternedStr};
+use koura_types::{AppInfo, DeviceInfo, Event, InternedStr};
 use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -25,6 +25,7 @@ use crate::{
 
 pub struct BotBuilder {
     app_info: AppInfo,
+    device_info: DeviceInfo,
     sign_provider: Option<Box<dyn Sign>>,
     event_bus: EventBus,
     network_config: NetworkConfig,
@@ -34,9 +35,10 @@ pub struct BotBuilder {
 }
 
 impl BotBuilder {
-    pub fn new(app_info: AppInfo) -> Self {
+    pub fn new(app_info: AppInfo, device_info: DeviceInfo) -> Self {
         Self {
             app_info,
+            device_info,
             sign_provider: None,
             event_bus: EventBus::new(),
             network_config: NetworkConfig::default(),
@@ -102,6 +104,7 @@ impl BotBuilder {
         let entries = Self::assemble_plugins(self.plugin_groups, self.plugins);
         let (_, order) = build_plugins(
             self.app_info,
+            self.device_info,
             self.network_config,
             self.extensions,
             self.event_bus,
@@ -118,16 +121,26 @@ impl BotBuilder {
         let entries = Self::assemble_plugins(self.plugin_groups, self.plugins);
         let (plugin_builder, _) = build_plugins(
             self.app_info,
+            self.device_info,
             self.network_config,
             self.extensions,
             self.event_bus,
             entries,
         )?;
 
-        let (app_info, network_config, extensions, sso_auth, push_router, event_bus, lifecycle) =
-            plugin_builder.finish();
+        let (
+            app_info,
+            device_info,
+            network_config,
+            extensions,
+            sso_auth,
+            push_router,
+            event_bus,
+            lifecycle,
+        ) = plugin_builder.finish();
 
         let app_info = Arc::new(app_info);
+        let device_info = Arc::new(device_info);
         let extensions = Arc::new(extensions);
         let sign_timeout = network_config.sign_timeout;
         let shutdown = CancellationToken::new();
@@ -141,6 +154,7 @@ impl BotBuilder {
 
         let (packet, conn_events) = PacketContext::connect_with(
             app_info.clone(),
+            device_info.clone(),
             sso_auth.clone(),
             event.clone(),
             network_config,
@@ -148,6 +162,7 @@ impl BotBuilder {
         .await?;
         let service = Arc::new(ServiceContext::new(
             app_info,
+            device_info,
             sso_auth,
             extensions,
             sign_provider,
@@ -189,8 +204,8 @@ impl Debug for Bot {
 }
 
 impl Bot {
-    pub fn builder(app_info: AppInfo) -> BotBuilder {
-        BotBuilder::new(app_info)
+    pub fn builder(app_info: AppInfo, device_info: DeviceInfo) -> BotBuilder {
+        BotBuilder::new(app_info, device_info)
     }
 
     pub fn service(&self) -> &ServiceContext {
@@ -203,6 +218,10 @@ impl Bot {
 
     pub fn app_info(&self) -> &AppInfo {
         self.service.app_info()
+    }
+
+    pub fn device_info(&self) -> &DeviceInfo {
+        self.service.device_info()
     }
 
     pub fn extensions(&self) -> &Extensions {

@@ -12,10 +12,7 @@ use crate::{
     common::{Bot, Protocol},
     event::BotOnline,
     plugin::{SessionBotExt, session::set_bot_desired_online},
-    service::{
-        EncryptType, Metadata, PacketEnv, RequestType, ServiceContext, ServiceRequest,
-        login::require_session_manager,
-    },
+    service::{EncryptType, Metadata, PacketEnv, RequestType, ServiceContext, ServiceRequest},
 };
 
 pub(crate) enum RegisterError {
@@ -24,9 +21,7 @@ pub(crate) enum RegisterError {
 }
 
 #[command("trpc.msg.register_proxy.RegisterProxy.SsoInfoSync")]
-pub(crate) struct InfoSyncReq {
-    pub(crate) device_name: String,
-}
+pub(crate) struct InfoSyncReq;
 
 pub(crate) struct InfoSyncResponse {
     pub(crate) message: String,
@@ -60,17 +55,17 @@ impl ServiceRequest for InfoSyncReq {
                 int_cfg: HashMap::new(),
             }),
             register_info: Some(RegisterInfo {
-                guid: Some(hex::encode_upper(env.auth.guid.as_slice())),
+                guid: Some(hex::encode_upper(env.device_info.guid.as_slice())),
                 kick_pc: Some(0),
                 build_ver: Some(env.app_info.current_version.clone()),
                 is_first_register_proxy_online: Some(1),
                 locale_id: Some(2052),
                 device_info: Some(DeviceInfo {
-                    dev_name: Some(self.device_name),
-                    dev_type: Some(env.app_info.kernel.clone()),
-                    os_ver: Some("".to_string()),
-                    brand: Some("".to_string()),
-                    vendor_os_name: Some(env.app_info.vendor_os.clone()),
+                    dev_name: Some(env.device_info.device_name.clone()),
+                    dev_type: Some(env.device_info.device_type.clone()),
+                    os_ver: Some(env.device_info.os_version.clone()),
+                    brand: Some(env.device_info.vendor.clone()),
+                    vendor_os_name: Some(env.device_info.vendor_os.clone()),
                 }),
                 set_mute: Some(0),
                 register_vendor_type: Some(6),
@@ -104,8 +99,7 @@ impl ServiceRequest for InfoSyncReq {
 }
 
 pub(super) async fn register(ctx: &ServiceContext) -> anyhow::Result<InfoSyncResponse> {
-    let device_name = require_session_manager(ctx)?.device_name();
-    ctx.send_request(InfoSyncReq { device_name }).await
+    ctx.send_request(InfoSyncReq).await
 }
 
 pub(crate) async fn try_online(bot: &Bot) -> Result<(), RegisterError> {

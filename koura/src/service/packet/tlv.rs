@@ -5,7 +5,7 @@ use koura_proto::login::v2::{DevInfo, GenInfo, QrExtInfo};
 use prost::{Message, bytes::Bytes};
 
 use crate::{
-    common::AppInfo,
+    common::{AppInfo, DeviceInfo},
     plugin::session::SessionData,
     utils::{
         binary::{Prefix, Reader, ReaderError, Writer},
@@ -19,11 +19,17 @@ pub(crate) struct Tlv<'a> {
     count: usize,
 
     app_info: &'a AppInfo,
+    device_info: &'a DeviceInfo,
     session: &'a SessionData,
 }
 
 impl<'a> Tlv<'a> {
-    pub(crate) fn new(command: i16, app_info: &'a AppInfo, session: &'a SessionData) -> Self {
+    pub(crate) fn new(
+        command: i16,
+        app_info: &'a AppInfo,
+        device_info: &'a DeviceInfo,
+        session: &'a SessionData,
+    ) -> Self {
         let mut writer = Writer::with_capacity(1024);
         let mut perfixed = false;
         if command > 0 {
@@ -37,6 +43,7 @@ impl<'a> Tlv<'a> {
             perfixed,
             count: 0,
             app_info,
+            device_info,
             session,
         }
     }
@@ -109,9 +116,9 @@ impl<'a> Tlv<'a> {
             .write_u8(0u8) // guid available
             .write_u8(0u8) // guid changed
             .write_u32(0u32) // guid flag
-            .write_str_with_prefix(Prefix::U16, false, self.app_info.os.as_str())
-            .write_bytes_with_prefix(Prefix::U16, false, self.session.device.guid.as_ref())
-            .write_str_with_prefix(Prefix::U16, false, ""); // brand
+            .write_str_with_prefix(Prefix::U16, false, self.device_info.device_type.as_str())
+            .write_bytes_with_prefix(Prefix::U16, false, self.device_info.guid.as_ref())
+            .write_str_with_prefix(Prefix::U16, false, self.device_info.vendor.as_str()); // brand
     }
 
     #[tlv(0x141)]
@@ -133,7 +140,7 @@ impl<'a> Tlv<'a> {
 
     #[tlv(0x144)]
     pub(crate) fn tlv144(&mut self) -> &mut Self {
-        let mut tlv = Tlv::new(-1, self.app_info, self.session);
+        let mut tlv = Tlv::new(-1, self.app_info, self.device_info, self.session);
         tlv.tlv16e().tlv147().tlv128().tlv124();
 
         let encrypted = tea::encrypt(tlv.pack(), &self.session.sigs.tgtgt_key);
@@ -142,7 +149,7 @@ impl<'a> Tlv<'a> {
 
     #[tlv(0x145)]
     pub(crate) fn tlv145(&mut self) -> &mut Self {
-        writer.write_bytes(self.session.device.guid.as_ref());
+        writer.write_bytes(self.device_info.guid.as_ref());
     }
 
     #[tlv(0x147)]
@@ -166,7 +173,7 @@ impl<'a> Tlv<'a> {
 
     #[tlv(0x16e)]
     pub(crate) fn tlv16e(&mut self) -> &mut Self {
-        writer.write_str(self.session.device.device_name.as_str());
+        writer.write_str(self.device_info.device_name.as_str());
     }
 
     #[tlv(0x177)]
@@ -201,18 +208,18 @@ pub(crate) struct TlvQrCode<'a> {
     writer: Writer,
     count: usize,
     app_info: &'a AppInfo,
-    session: &'a SessionData,
+    device_info: &'a DeviceInfo,
 }
 
 impl<'a> TlvQrCode<'a> {
-    pub(crate) fn new(app_info: &'a AppInfo, session: &'a SessionData) -> Self {
+    pub(crate) fn new(app_info: &'a AppInfo, device_info: &'a DeviceInfo) -> Self {
         let mut writer = Writer::with_capacity(300);
         writer.write_zeros(2);
         Self {
             writer,
             count: 0,
             app_info,
-            session,
+            device_info,
         }
     }
 
@@ -234,7 +241,7 @@ impl<'a> TlvQrCode<'a> {
             .write_u32(0u32)
             .write_u32(app_info.app_id as u32)
             .write_u32(app_info.sub_app_id as u32)
-            .write_bytes(self.session.device.guid.as_slice())
+            .write_bytes(self.device_info.guid.as_slice())
             .write_str_with_prefix(Prefix::U16, false, app_info.package_name.as_str())
             .write_str_with_prefix(Prefix::U16, false, app_info.pt_version.as_str())
             .write_str_with_prefix(Prefix::U16, false, app_info.package_name.as_str());
@@ -264,7 +271,7 @@ impl<'a> TlvQrCode<'a> {
 
     #[tlv(0x33)]
     pub(crate) fn tlv33(&mut self) -> &mut Self {
-        writer.write_bytes(self.session.device.guid.as_slice());
+        writer.write_bytes(self.device_info.guid.as_slice());
     }
 
     #[tlv(0x35)]
@@ -281,8 +288,8 @@ impl<'a> TlvQrCode<'a> {
     pub(crate) fn tlvd1(&mut self) -> &mut Self {
         let obj = QrExtInfo {
             dev_info: Some(DevInfo {
-                dev_type: self.app_info.os.to_owned().into(),
-                dev_name: self.session.device.device_name.clone().into(),
+                dev_type: self.device_info.device_type.clone().into(),
+                dev_name: self.device_info.device_name.clone().into(),
             }),
             gen_info: Some(GenInfo {
                 field6: Some(1),

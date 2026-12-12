@@ -6,6 +6,7 @@ use koura::{
     prelude::*,
     service::{login::QrcodeState, system::Reaction},
 };
+use koura_media::{MediaSource, silk};
 #[cfg(feature = "opentelemetry")]
 use opentelemetry::{KeyValue, global};
 #[cfg(feature = "opentelemetry")]
@@ -17,7 +18,6 @@ use opentelemetry_sdk::{
     Resource,
     metrics::{PeriodicReader, SdkMeterProvider},
 };
-use koura_media::{MediaSource, silk};
 use tokio::{fs, time};
 use tracing::{Level, debug, error, info, warn};
 use tracing_subscriber::fmt::time::LocalTime;
@@ -158,9 +158,6 @@ async fn main() -> anyhow::Result<()> {
         .with_max_level(Level::TRACE)
         .init();
     let app_info = AppInfo {
-        os: "Linux".to_string(),
-        vendor_os: "Linux".to_string(),
-        kernel: "linux".to_string(),
         current_version: "3.2.32-51802".to_string(),
         pt_version: "2.0.0".to_string(),
         sso_version: 19,
@@ -245,6 +242,7 @@ async fn main() -> anyhow::Result<()> {
             .init();
     }
 
+    let device_info = DeviceInfo::random("Linux", "", "", "Linux");
     let session_store = FileSessionStore::new("session.bin");
     let session = session_store.load_or_init().await?;
 
@@ -253,7 +251,7 @@ async fn main() -> anyhow::Result<()> {
         .on_group_message(on_group_message)
         .on_private_message(on_private_message);
 
-    let bot = Bot::builder(app_info)
+    let bot = Bot::builder(app_info, device_info)
         .plugins(StandardPlugins::new().session(session))
         .sign_provider(Box::new(GenericSign::new(
             std::env::var("KOURA_SIGN_URL")?,

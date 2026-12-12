@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, OnceLock, Weak},
 };
 
-use koura_types::{AppInfo, Event};
+use koura_types::{AppInfo, DeviceInfo, Event};
 use tokio_util::task::TaskTracker;
 use tracing::trace;
 
@@ -63,6 +63,7 @@ impl EventContext {
         &self,
         packet: SsoPacket,
         app_info: &AppInfo,
+        device_info: &DeviceInfo,
         auth: &SsoAuth,
     ) -> anyhow::Result<()> {
         let Some(bot) = self.bot.get().and_then(Weak::upgrade) else {
@@ -71,6 +72,7 @@ impl EventContext {
         };
         let env = PacketEnv {
             app_info,
+            device_info,
             auth,
             extensions: &self.extensions,
         };

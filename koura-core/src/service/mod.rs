@@ -7,7 +7,7 @@ use std::fmt::Debug;
 use async_trait::async_trait;
 use bytes::Bytes;
 pub use context::ServiceContext;
-use koura_types::{AppInfo, Protocol};
+use koura_types::{AppInfo, DeviceInfo, Protocol};
 pub use oidb::{OidbCommandMarker, OidbError, OidbServiceRequest};
 pub use sso_packet::{DecodeError, SsoPacket};
 use strum::FromRepr;
@@ -19,6 +19,7 @@ use crate::{Extensions, SsoAuth};
 #[derive(Debug, Clone, Copy)]
 pub struct PacketEnv<'a> {
     pub app_info: &'a AppInfo,
+    pub device_info: &'a DeviceInfo,
     pub auth: &'a SsoAuth,
     pub extensions: &'a Extensions,
 }

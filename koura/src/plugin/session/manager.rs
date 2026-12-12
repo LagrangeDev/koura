@@ -86,10 +86,6 @@ impl SessionManager {
         self.data.load().uid().to_owned()
     }
 
-    pub fn device_name(&self) -> String {
-        self.data.load().device.device_name.clone()
-    }
-
     pub fn is_online(&self) -> bool {
         self.online.load(Ordering::SeqCst)
     }
@@ -106,8 +102,7 @@ impl SessionManager {
         self.data.load().can_fast_login()
     }
 
-    /// Clears account profile and login credentials while preserving device identity, and syncs
-    /// `SsoAuth`.
+    /// Clears account profile and login credentials, and syncs `SsoAuth`.
     pub fn reset(&self) -> Arc<SessionData> {
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut next = (**self.data.load()).clone();
@@ -315,11 +310,9 @@ mod tests {
     #[test]
     fn update_syncs_sso_auth_atomically_and_rolls_back_on_error() {
         let initial = SessionData::new();
-        let initial_guid = initial.device.guid;
         let manager = SessionManager::new(initial);
 
         assert!(!manager.can_fast_login());
-        assert_eq!(manager.sso_auth_store().load().guid, initial_guid);
 
         let snap = manager
             .update(|data| {
@@ -352,11 +345,8 @@ mod tests {
     }
 
     #[test]
-    fn reset_clears_credentials_but_keeps_device() {
-        let initial = SessionData::new();
-        let guid = initial.device.guid;
-        let device_name = initial.device.device_name.clone();
-        let manager = SessionManager::new(initial);
+    fn reset_clears_credentials_and_syncs_sso_auth() {
+        let manager = SessionManager::new(SessionData::new());
 
         manager
             .update(|data| {
@@ -369,8 +359,6 @@ mod tests {
             .unwrap();
 
         let after_reset = manager.reset();
-        assert_eq!(after_reset.device.guid, guid);
-        assert_eq!(after_reset.device.device_name, device_name);
         assert_eq!(after_reset.uin(), 0);
         assert!(after_reset.uid().is_empty());
         assert!(!manager.can_fast_login());
@@ -378,6 +366,5 @@ mod tests {
         let auth = manager.sso_auth_store().load();
         assert_eq!(auth.uin, 0);
         assert!(auth.a2.is_empty());
-        assert_eq!(auth.guid, guid);
     }
 }

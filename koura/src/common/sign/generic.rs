@@ -36,7 +36,7 @@ impl Sign for GenericSign {
             command: ctx.command.to_owned(),
             seq: ctx.seq,
             uin: ctx.auth.uin,
-            guid: hex::encode(ctx.auth.guid),
+            guid: hex::encode(ctx.device_info.guid),
             body: hex::encode_upper(ctx.body),
             qua: ctx.app_info.qua.clone(),
         };

@@ -5,9 +5,9 @@ use std::{any::TypeId, fmt::Debug, future::Future, pin::Pin, sync::Arc};
 use ahash::AHashSet;
 use anyhow::Context as _;
 use arc_swap::ArcSwap;
-pub use deps::{PluginDependencyError, PluginDeps, TypeKey};
 use deps::resolve_plugin_order;
-use koura_types::{AppInfo, Event, InternedStr};
+pub use deps::{PluginDependencyError, PluginDeps, TypeKey};
+use koura_types::{AppInfo, DeviceInfo, Event, InternedStr};
 
 use crate::{Bot, DisconnectReason, EventBus, Extensions, NetworkConfig, PushRouter, SsoAuth};
 
@@ -95,6 +95,7 @@ pub trait Plugin: Send + Sync + 'static {
 /// Mutable build-time context passed to [`Plugin::build`] and [`Plugin::finish`].
 pub struct PluginBuilder {
     app_info: AppInfo,
+    device_info: DeviceInfo,
     network_config: NetworkConfig,
     extensions: Extensions,
     registered_plugins: AHashSet<TypeId>,
@@ -107,11 +108,13 @@ pub struct PluginBuilder {
 impl PluginBuilder {
     pub(crate) fn new(
         app_info: AppInfo,
+        device_info: DeviceInfo,
         network_config: NetworkConfig,
         registered_plugins: AHashSet<TypeId>,
     ) -> Self {
         Self {
             app_info,
+            device_info,
             network_config,
             extensions: Extensions::new(),
             registered_plugins,
@@ -124,6 +127,10 @@ impl PluginBuilder {
 
     pub fn app_info(&self) -> &AppInfo {
         &self.app_info
+    }
+
+    pub fn device_info(&self) -> &DeviceInfo {
+        &self.device_info
     }
 
     pub fn network_config(&self) -> &NetworkConfig {
@@ -190,7 +197,9 @@ impl PluginBuilder {
     {
         self.lifecycle
             .connected
-            .push(Arc::new(move |bot, generation| Box::pin(hook(bot, generation))));
+            .push(Arc::new(move |bot, generation| {
+                Box::pin(hook(bot, generation))
+            }));
     }
 
     pub fn on_disconnected<F>(&mut self, hook: F)
@@ -210,16 +219,19 @@ impl PluginBuilder {
     pub(crate) fn validate_context(&self) -> PluginValidateContext<'_> {
         PluginValidateContext {
             app_info: &self.app_info,
+            device_info: &self.device_info,
             extensions: &self.extensions,
             push_router: &self.push_router,
             registered_plugins: &self.registered_plugins,
         }
     }
 
+    #[allow(clippy::type_complexity)]
     pub(crate) fn finish(
         self,
     ) -> (
         AppInfo,
+        DeviceInfo,
         NetworkConfig,
         Extensions,
         Arc<ArcSwap<SsoAuth>>,
@@ -232,6 +244,7 @@ impl PluginBuilder {
             .unwrap_or_else(|| Arc::new(ArcSwap::from_pointee(SsoAuth::default())));
         (
             self.app_info,
+            self.device_info,
             self.network_config,
             self.extensions,
             sso_auth,
@@ -245,6 +258,7 @@ impl PluginBuilder {
 /// Read-only context passed to [`Plugin::validate`] after all plugins finish `build` and `finish`.
 pub struct PluginValidateContext<'a> {
     app_info: &'a AppInfo,
+    device_info: &'a DeviceInfo,
     extensions: &'a Extensions,
     push_router: &'a PushRouter,
     registered_plugins: &'a AHashSet<TypeId>,
@@ -253,6 +267,10 @@ pub struct PluginValidateContext<'a> {
 impl<'a> PluginValidateContext<'a> {
     pub fn app_info(&self) -> &AppInfo {
         self.app_info
+    }
+
+    pub fn device_info(&self) -> &DeviceInfo {
+        self.device_info
     }
 
     pub fn extensions(&self) -> &Extensions {
@@ -271,10 +289,7 @@ impl<'a> PluginValidateContext<'a> {
         if self.has_plugin::<P>() {
             Ok(())
         } else {
-            anyhow::bail!(
-                "plugin `{}` is not registered",
-                std::any::type_name::<P>()
-            )
+            anyhow::bail!("plugin `{}` is not registered", std::any::type_name::<P>())
         }
     }
 
@@ -287,6 +302,7 @@ impl<'a> PluginValidateContext<'a> {
 /// populated [`PluginBuilder`] along with the resolved plugin names in execution order.
 pub(crate) fn build_plugins(
     app_info: AppInfo,
+    device_info: DeviceInfo,
     network_config: NetworkConfig,
     initial_extensions: Extensions,
     user_event_bus: EventBus,
@@ -296,7 +312,8 @@ pub(crate) fn build_plugins(
     let registered_plugins: AHashSet<TypeId> = resolved.iter().map(|p| p.type_id).collect();
     let order: Vec<&'static str> = resolved.iter().map(|p| p.plugin.name()).collect();
 
-    let mut plugin_builder = PluginBuilder::new(app_info, network_config, registered_plugins);
+    let mut plugin_builder =
+        PluginBuilder::new(app_info, device_info, network_config, registered_plugins);
     plugin_builder.extensions_mut().extend(initial_extensions);
 
     // Phase 1: build all plugins in topological dependency order and verify declared `provides`.
@@ -395,16 +412,13 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use bytes::Bytes;
-    use koura_types::{AppInfo, Protocol, Sig, WtLoginSdkInfo};
+    use koura_types::{AppInfo, DeviceInfo, Protocol, Sig, WtLoginSdkInfo};
 
     use super::*;
     use crate::Bot;
 
     fn test_app_info() -> AppInfo {
         AppInfo {
-            os: "Test".into(),
-            vendor_os: "test".into(),
-            kernel: "Test".into(),
             current_version: "1.0.0".into(),
             pt_version: "2.0.0".into(),
             sso_version: 23,
@@ -423,6 +437,10 @@ mod tests {
             app_client_version: 1,
             protocol: Protocol::MACOS,
         }
+    }
+
+    fn test_device_info() -> DeviceInfo {
+        DeviceInfo::random("Test", "", "", "test")
     }
 
     #[derive(Clone, Default)]
@@ -445,21 +463,27 @@ mod tests {
         struct P3(Trace);
 
         impl Plugin for P1 {
-            fn name(&self) -> &'static str { "p1" }
+            fn name(&self) -> &'static str {
+                "p1"
+            }
             fn build(&self, _: &mut PluginBuilder) -> anyhow::Result<()> {
                 self.0.push("p1");
                 Ok(())
             }
         }
         impl Plugin for P2 {
-            fn name(&self) -> &'static str { "p2" }
+            fn name(&self) -> &'static str {
+                "p2"
+            }
             fn build(&self, _: &mut PluginBuilder) -> anyhow::Result<()> {
                 self.0.push("p2");
                 Ok(())
             }
         }
         impl Plugin for P3 {
-            fn name(&self) -> &'static str { "p3" }
+            fn name(&self) -> &'static str {
+                "p3"
+            }
             fn build(&self, _: &mut PluginBuilder) -> anyhow::Result<()> {
                 self.0.push("p3");
                 Ok(())
@@ -467,7 +491,7 @@ mod tests {
         }
 
         let trace = Trace::default();
-        let order = Bot::builder(test_app_info())
+        let order = Bot::builder(test_app_info(), test_device_info())
             .plugin(P1(trace.clone()))
             .plugin(P2(trace.clone()))
             .plugin(P3(trace.clone()))
@@ -485,7 +509,9 @@ mod tests {
         struct PluginB(Trace);
 
         impl Plugin for PluginA {
-            fn name(&self) -> &'static str { "a" }
+            fn name(&self) -> &'static str {
+                "a"
+            }
             fn declare(&self, deps: &mut PluginDeps) {
                 deps.provides::<ConfigA>();
             }
@@ -497,7 +523,9 @@ mod tests {
         }
 
         impl Plugin for PluginB {
-            fn name(&self) -> &'static str { "b" }
+            fn name(&self) -> &'static str {
+                "b"
+            }
             fn declare(&self, deps: &mut PluginDeps) {
                 deps.requires_plugin::<PluginA>();
             }
@@ -517,7 +545,7 @@ mod tests {
 
         let trace = Trace::default();
         // Intentionally register B before A.
-        let order = Bot::builder(test_app_info())
+        let order = Bot::builder(test_app_info(), test_device_info())
             .plugin(PluginB(trace.clone()))
             .plugin(PluginA(trace.clone()))
             .validate_plugins()
@@ -534,12 +562,16 @@ mod tests {
         }
         struct CustomGreeter;
         impl Greeter for CustomGreeter {
-            fn greet(&self) -> &'static str { "hi" }
+            fn greet(&self) -> &'static str {
+                "hi"
+            }
         }
 
         struct CustomGreeterPlugin;
         impl Plugin for CustomGreeterPlugin {
-            fn name(&self) -> &'static str { "custom_greeter" }
+            fn name(&self) -> &'static str {
+                "custom_greeter"
+            }
             fn declare(&self, deps: &mut PluginDeps) {
                 deps.provides::<Arc<dyn Greeter>>();
             }
@@ -552,7 +584,9 @@ mod tests {
 
         struct ConsumerPlugin;
         impl Plugin for ConsumerPlugin {
-            fn name(&self) -> &'static str { "consumer" }
+            fn name(&self) -> &'static str {
+                "consumer"
+            }
             fn declare(&self, deps: &mut PluginDeps) {
                 deps.requires_extension::<Arc<dyn Greeter>>();
             }
@@ -563,7 +597,7 @@ mod tests {
             }
         }
 
-        let order = Bot::builder(test_app_info())
+        let order = Bot::builder(test_app_info(), test_device_info())
             .plugin(ConsumerPlugin)
             .plugin(CustomGreeterPlugin)
             .validate_plugins()
@@ -578,7 +612,9 @@ mod tests {
         struct Consumer;
 
         impl Plugin for Consumer {
-            fn name(&self) -> &'static str { "consumer" }
+            fn name(&self) -> &'static str {
+                "consumer"
+            }
             fn declare(&self, deps: &mut PluginDeps) {
                 deps.requires_extension::<Preloaded>();
             }
@@ -588,7 +624,7 @@ mod tests {
             }
         }
 
-        let order = Bot::builder(test_app_info())
+        let order = Bot::builder(test_app_info(), test_device_info())
             .extension(Preloaded(99))
             .plugin(Consumer)
             .validate_plugins()
@@ -601,30 +637,42 @@ mod tests {
     fn missing_plugin_and_missing_extension_fail_fast() {
         struct MissingTarget;
         impl Plugin for MissingTarget {
-            fn name(&self) -> &'static str { "missing_target" }
-            fn build(&self, _: &mut PluginBuilder) -> anyhow::Result<()> { Ok(()) }
+            fn name(&self) -> &'static str {
+                "missing_target"
+            }
+            fn build(&self, _: &mut PluginBuilder) -> anyhow::Result<()> {
+                Ok(())
+            }
         }
 
         struct NeedsPlugin;
         impl Plugin for NeedsPlugin {
-            fn name(&self) -> &'static str { "needs_plugin" }
+            fn name(&self) -> &'static str {
+                "needs_plugin"
+            }
             fn declare(&self, deps: &mut PluginDeps) {
                 deps.requires_plugin::<MissingTarget>();
             }
-            fn build(&self, _: &mut PluginBuilder) -> anyhow::Result<()> { Ok(()) }
+            fn build(&self, _: &mut PluginBuilder) -> anyhow::Result<()> {
+                Ok(())
+            }
         }
 
         struct MissingExt;
         struct NeedsExt;
         impl Plugin for NeedsExt {
-            fn name(&self) -> &'static str { "needs_ext" }
+            fn name(&self) -> &'static str {
+                "needs_ext"
+            }
             fn declare(&self, deps: &mut PluginDeps) {
                 deps.requires_extension::<MissingExt>();
             }
-            fn build(&self, _: &mut PluginBuilder) -> anyhow::Result<()> { Ok(()) }
+            fn build(&self, _: &mut PluginBuilder) -> anyhow::Result<()> {
+                Ok(())
+            }
         }
 
-        let err = Bot::builder(test_app_info())
+        let err = Bot::builder(test_app_info(), test_device_info())
             .plugin(NeedsPlugin)
             .validate_plugins()
             .unwrap_err();
@@ -637,7 +685,7 @@ mod tests {
             }
         ));
 
-        let err = Bot::builder(test_app_info())
+        let err = Bot::builder(test_app_info(), test_device_info())
             .plugin(NeedsExt)
             .validate_plugins()
             .unwrap_err();
@@ -658,7 +706,9 @@ mod tests {
         struct SoftConsumer;
 
         impl Plugin for Provider {
-            fn name(&self) -> &'static str { "provider" }
+            fn name(&self) -> &'static str {
+                "provider"
+            }
             fn declare(&self, deps: &mut PluginDeps) {
                 deps.provides::<Cap>();
             }
@@ -669,22 +719,26 @@ mod tests {
         }
 
         impl Plugin for SoftConsumer {
-            fn name(&self) -> &'static str { "soft_consumer" }
+            fn name(&self) -> &'static str {
+                "soft_consumer"
+            }
             fn declare(&self, deps: &mut PluginDeps) {
                 deps.after_extension::<Cap>().after_plugin::<Provider>();
             }
-            fn build(&self, _: &mut PluginBuilder) -> anyhow::Result<()> { Ok(()) }
+            fn build(&self, _: &mut PluginBuilder) -> anyhow::Result<()> {
+                Ok(())
+            }
         }
 
         // Absent: still succeeds.
-        let order_absent = Bot::builder(test_app_info())
+        let order_absent = Bot::builder(test_app_info(), test_device_info())
             .plugin(SoftConsumer)
             .validate_plugins()
             .unwrap();
         assert_eq!(order_absent, vec!["soft_consumer"]);
 
         // Present (even registered after): reordered so provider builds first.
-        let order_present = Bot::builder(test_app_info())
+        let order_present = Bot::builder(test_app_info(), test_device_info())
             .plugin(SoftConsumer)
             .plugin(Provider)
             .validate_plugins()
@@ -699,22 +753,40 @@ mod tests {
         struct C;
 
         impl Plugin for A {
-            fn name(&self) -> &'static str { "a" }
-            fn declare(&self, deps: &mut PluginDeps) { deps.requires_plugin::<B>(); }
-            fn build(&self, _: &mut PluginBuilder) -> anyhow::Result<()> { Ok(()) }
+            fn name(&self) -> &'static str {
+                "a"
+            }
+            fn declare(&self, deps: &mut PluginDeps) {
+                deps.requires_plugin::<B>();
+            }
+            fn build(&self, _: &mut PluginBuilder) -> anyhow::Result<()> {
+                Ok(())
+            }
         }
         impl Plugin for B {
-            fn name(&self) -> &'static str { "b" }
-            fn declare(&self, deps: &mut PluginDeps) { deps.requires_plugin::<C>(); }
-            fn build(&self, _: &mut PluginBuilder) -> anyhow::Result<()> { Ok(()) }
+            fn name(&self) -> &'static str {
+                "b"
+            }
+            fn declare(&self, deps: &mut PluginDeps) {
+                deps.requires_plugin::<C>();
+            }
+            fn build(&self, _: &mut PluginBuilder) -> anyhow::Result<()> {
+                Ok(())
+            }
         }
         impl Plugin for C {
-            fn name(&self) -> &'static str { "c" }
-            fn declare(&self, deps: &mut PluginDeps) { deps.requires_plugin::<A>(); }
-            fn build(&self, _: &mut PluginBuilder) -> anyhow::Result<()> { Ok(()) }
+            fn name(&self) -> &'static str {
+                "c"
+            }
+            fn declare(&self, deps: &mut PluginDeps) {
+                deps.requires_plugin::<A>();
+            }
+            fn build(&self, _: &mut PluginBuilder) -> anyhow::Result<()> {
+                Ok(())
+            }
         }
 
-        let err = Bot::builder(test_app_info())
+        let err = Bot::builder(test_app_info(), test_device_info())
             .plugin(A)
             .plugin(B)
             .plugin(C)
@@ -730,12 +802,18 @@ mod tests {
 
         struct SelfDep;
         impl Plugin for SelfDep {
-            fn name(&self) -> &'static str { "self_dep" }
-            fn declare(&self, deps: &mut PluginDeps) { deps.requires_plugin::<SelfDep>(); }
-            fn build(&self, _: &mut PluginBuilder) -> anyhow::Result<()> { Ok(()) }
+            fn name(&self) -> &'static str {
+                "self_dep"
+            }
+            fn declare(&self, deps: &mut PluginDeps) {
+                deps.requires_plugin::<SelfDep>();
+            }
+            fn build(&self, _: &mut PluginBuilder) -> anyhow::Result<()> {
+                Ok(())
+            }
         }
 
-        let err = Bot::builder(test_app_info())
+        let err = Bot::builder(test_app_info(), test_device_info())
             .plugin(SelfDep)
             .validate_plugins()
             .unwrap_err();
@@ -755,7 +833,9 @@ mod tests {
         struct LiarPlugin;
 
         impl Plugin for LiarPlugin {
-            fn name(&self) -> &'static str { "liar" }
+            fn name(&self) -> &'static str {
+                "liar"
+            }
             fn declare(&self, deps: &mut PluginDeps) {
                 deps.provides::<GhostCap>();
             }
@@ -765,17 +845,14 @@ mod tests {
             }
         }
 
-        let err = Bot::builder(test_app_info())
+        let err = Bot::builder(test_app_info(), test_device_info())
             .plugin(LiarPlugin)
             .validate_plugins()
             .unwrap_err();
         let dep_err = err.downcast_ref::<PluginDependencyError>().unwrap();
         assert!(matches!(
             dep_err,
-            PluginDependencyError::DeclaredExtensionNotInserted {
-                plugin: "liar",
-                ..
-            }
+            PluginDependencyError::DeclaredExtensionNotInserted { plugin: "liar", .. }
         ));
     }
 
@@ -787,31 +864,43 @@ mod tests {
         struct Consumer;
 
         impl Plugin for First {
-            fn name(&self) -> &'static str { "first" }
-            fn declare(&self, deps: &mut PluginDeps) { deps.provides::<Cap>(); }
+            fn name(&self) -> &'static str {
+                "first"
+            }
+            fn declare(&self, deps: &mut PluginDeps) {
+                deps.provides::<Cap>();
+            }
             fn build(&self, app: &mut PluginBuilder) -> anyhow::Result<()> {
                 app.insert_extension(Cap("first"));
                 Ok(())
             }
         }
         impl Plugin for Override {
-            fn name(&self) -> &'static str { "override" }
-            fn declare(&self, deps: &mut PluginDeps) { deps.provides::<Cap>(); }
+            fn name(&self) -> &'static str {
+                "override"
+            }
+            fn declare(&self, deps: &mut PluginDeps) {
+                deps.provides::<Cap>();
+            }
             fn build(&self, app: &mut PluginBuilder) -> anyhow::Result<()> {
                 app.insert_extension(Cap("override"));
                 Ok(())
             }
         }
         impl Plugin for Consumer {
-            fn name(&self) -> &'static str { "consumer" }
-            fn declare(&self, deps: &mut PluginDeps) { deps.requires_extension::<Cap>(); }
+            fn name(&self) -> &'static str {
+                "consumer"
+            }
+            fn declare(&self, deps: &mut PluginDeps) {
+                deps.requires_extension::<Cap>();
+            }
             fn build(&self, app: &mut PluginBuilder) -> anyhow::Result<()> {
                 assert_eq!(app.require_extension::<Cap>()?.0, "override");
                 Ok(())
             }
         }
 
-        let order = Bot::builder(test_app_info())
+        let order = Bot::builder(test_app_info(), test_device_info())
             .plugin(Consumer)
             .plugin(First)
             .plugin(Override)
@@ -830,7 +919,9 @@ mod tests {
         struct ChildPlugin;
 
         impl Plugin for HostPlugin {
-            fn name(&self) -> &'static str { "host" }
+            fn name(&self) -> &'static str {
+                "host"
+            }
             fn declare(&self, deps: &mut PluginDeps) {
                 deps.provides::<CommandRegistry>();
             }
@@ -849,7 +940,9 @@ mod tests {
         }
 
         impl Plugin for ChildPlugin {
-            fn name(&self) -> &'static str { "child" }
+            fn name(&self) -> &'static str {
+                "child"
+            }
             fn declare(&self, deps: &mut PluginDeps) {
                 deps.requires_extension::<CommandRegistry>();
             }
@@ -862,7 +955,7 @@ mod tests {
         }
 
         let trace = Trace::default();
-        let order = Bot::builder(test_app_info())
+        let order = Bot::builder(test_app_info(), test_device_info())
             .plugin(ChildPlugin)
             .plugin(HostPlugin(trace.clone()))
             .validate_plugins()

@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use thiserror::Error;
 
 use crate::{
-    common::AppInfo,
+    common::{AppInfo, DeviceInfo},
     plugin::session::{SessionData, WLoginSigs},
     service::packet::tlv::{Tlv, TlvQrCode},
     utils::{
@@ -44,6 +44,7 @@ pub(crate) fn build_trans_emp_31(
     unusual_sig: &[u8],
     qrcode_size: u32,
     app_info: &AppInfo,
+    device_info: &DeviceInfo,
     session: &SessionData,
     ecdh: &EcdhClient,
 ) -> Bytes {
@@ -55,7 +56,7 @@ pub(crate) fn build_trans_emp_31(
         .write_bytes([]) // TGT
         .write_u8(0)
         .write_bytes_with_prefix(Prefix::U16, false, []);
-    let mut tlvs = TlvQrCode::new(app_info, session);
+    let mut tlvs = TlvQrCode::new(app_info, device_info);
     if !unusual_sig.is_empty() {
         tlvs.tlv11(unusual_sig);
     }
@@ -112,8 +113,13 @@ pub(crate) fn build_trans_emp_12(
 }
 
 /// login packet
-pub(crate) fn build_oicq_09(app_info: &AppInfo, session: &SessionData, ecdh: &EcdhClient) -> Bytes {
-    let mut tlvs = Tlv::new(0x09, app_info, session);
+pub(crate) fn build_oicq_09(
+    app_info: &AppInfo,
+    device_info: &DeviceInfo,
+    session: &SessionData,
+    ecdh: &EcdhClient,
+) -> Bytes {
+    let mut tlvs = Tlv::new(0x09, app_info, device_info, session);
     tlvs.tlv106_encrypted_a1()
         .tlv144()
         .tlv116()

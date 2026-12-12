@@ -1,9 +1,11 @@
 pub mod appinfo;
+pub mod device;
 pub mod entity;
 pub mod event;
 pub mod message;
 
 pub use appinfo::{AppInfo, Protocol, Sig, WtLoginSdkInfo};
+pub use device::DeviceInfo;
 pub use entity::{
     Friend, FriendCategory, Gender, Group, GroupMember, GroupPermission, Scene, Stranger, Target,
 };
