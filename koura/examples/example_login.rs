@@ -29,6 +29,21 @@ use tracing_subscriber::{
     util::SubscriberInitExt,
 };
 
+async fn load_or_init_device(
+    path: &str,
+    init: impl FnOnce() -> DeviceInfo,
+) -> anyhow::Result<DeviceInfo> {
+    match fs::read_to_string(path).await {
+        Ok(content) => Ok(serde_json::from_str(&content)?),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let device = init();
+            fs::write(path, serde_json::to_string_pretty(&device)?).await?;
+            Ok(device)
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
 async fn on_session_updated(_ctx: Context, msg: SessionUpdated) -> anyhow::Result<()> {
     FileSessionStore::new("./session.bin")
         .save(&msg.session)
@@ -242,7 +257,8 @@ async fn main() -> anyhow::Result<()> {
             .init();
     }
 
-    let device_info = DeviceInfo::random("Linux", "", "", "Linux");
+    let device_info =
+        load_or_init_device("device.json", || DeviceInfo::random("Linux", "", "", "Linux")).await?;
     let session_store = FileSessionStore::new("session.bin");
     let session = session_store.load_or_init().await?;
 

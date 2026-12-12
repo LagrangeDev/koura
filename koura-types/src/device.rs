@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 /// credentials.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceInfo {
-    #[serde(default)]
+    #[serde(default, with = "guid_serde")]
     pub guid: [u8; 16],
     #[serde(default)]
     pub android_id: String,
@@ -40,5 +40,71 @@ impl DeviceInfo {
             vendor: vendor.into(),
             vendor_os: vendor_os.into(),
         }
+    }
+}
+
+mod guid_serde {
+    use std::fmt;
+
+    use serde::{
+        Deserialize, Deserializer, Serialize, Serializer,
+        de::{self, SeqAccess, Visitor},
+    };
+
+    pub fn serialize<S>(guid: &[u8; 16], serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        if serializer.is_human_readable() {
+            serializer.serialize_str(&hex::encode(guid))
+        } else {
+            guid.serialize(serializer)
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<[u8; 16], D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        if !deserializer.is_human_readable() {
+            return <[u8; 16]>::deserialize(deserializer);
+        }
+
+        struct GuidVisitor;
+
+        impl<'de> Visitor<'de> for GuidVisitor {
+            type Value = [u8; 16];
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a 32-character hex string or a 16-byte array")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                let mut out = [0u8; 16];
+                hex::decode_to_slice(value, &mut out).map_err(de::Error::custom)?;
+                Ok(out)
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut out = [0u8; 16];
+                for (i, slot) in out.iter_mut().enumerate() {
+                    *slot = seq
+                        .next_element()?
+                        .ok_or_else(|| de::Error::invalid_length(i, &self))?;
+                }
+                if seq.next_element::<u8>()?.is_some() {
+                    return Err(de::Error::invalid_length(17, &self));
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_any(GuidVisitor)
     }
 }
