@@ -143,7 +143,7 @@ impl<'a> Tlv<'a> {
         let mut tlv = Tlv::new(-1, self.app_info, self.device_info, self.session);
         tlv.tlv16e().tlv147().tlv128().tlv124();
 
-        let encrypted = tea::encrypt(tlv.pack(), &self.session.sigs.tgtgt_key);
+        let encrypted = tea::encrypt(tlv.pack(), &self.session.sigs.a1_key);
         writer.write_bytes(encrypted.as_ref());
     }
 

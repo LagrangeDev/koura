@@ -83,7 +83,7 @@ impl ServiceRequest for LoginReq {
         match state {
             0 => {
                 if let Some(tgtgt) = tlvs.get(&0x119).cloned() {
-                    let decrypted = tea::decrypt(tgtgt, &snapshot.sigs.tgtgt_key);
+                    let decrypted = tea::decrypt(tgtgt, &snapshot.sigs.a1_key);
                     let mut tlv_reader = Reader::new(decrypted);
                     let tlv119s = decode_tlv(&mut tlv_reader)?;
                     for (k, v) in tlv119s {

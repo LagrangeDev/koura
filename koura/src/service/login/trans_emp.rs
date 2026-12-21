@@ -37,9 +37,9 @@ pub(crate) struct TransEmpReq12 {
 pub(crate) struct TransEmpResp12 {
     pub(crate) state: u8,
     pub(crate) uin: i64,
-    pub(crate) tgtgkey: [u8; 16],
+    pub(crate) a1: Bytes,
+    pub(crate) a1_key: [u8; 16],
     pub(crate) no_pic_sig: Bytes,
-    pub(crate) temp_passwd: Bytes,
 }
 
 impl ServiceRequest for TransEmpReq12 {
@@ -79,10 +79,7 @@ impl ServiceRequest for TransEmpReq12 {
         let resp = if ret_code != 0 {
             TransEmpResp12 {
                 state: ret_code,
-                uin: 0,
-                tgtgkey: Default::default(),
-                no_pic_sig: Default::default(),
-                temp_passwd: Default::default(),
+                ..Default::default()
             }
         } else {
             let uin = reader.read_i64()?;
@@ -91,9 +88,9 @@ impl ServiceRequest for TransEmpReq12 {
             TransEmpResp12 {
                 state: ret_code,
                 uin,
-                tgtgkey: tlvs.remove(&0x1E).unwrap_or_default().as_ref().try_into()?,
+                a1: tlvs.remove(&0x18).unwrap_or_default(),
+                a1_key: tlvs.remove(&0x1E).unwrap_or_default().as_ref().try_into()?,
                 no_pic_sig: tlvs.remove(&0x19).unwrap_or_default(),
-                temp_passwd: tlvs.remove(&0x18).unwrap_or_default(),
             }
         };
         Ok(resp)
@@ -168,10 +165,7 @@ pub struct QrCode {
     pub url: String,
 }
 
-pub(super) async fn fetch_qrcode(
-    ctx: &ServiceContext,
-    qrcode_size: u32,
-) -> anyhow::Result<QrCode> {
+pub(super) async fn fetch_qrcode(ctx: &ServiceContext, qrcode_size: u32) -> anyhow::Result<QrCode> {
     let req = TransEmpReq31 {
         qrcode_size,
         unusual_sig: Bytes::default(),
@@ -195,9 +189,9 @@ pub(super) async fn get_qrcode_result(
         .ok_or_else(|| anyhow::anyhow!("unknown state code {}", resp.state))?;
     if state == QrcodeState::Confirmed {
         manager.update(|data| {
-            data.sigs.tgtgt_key = resp.tgtgkey;
+            data.sigs.a1 = resp.a1;
+            data.sigs.a1_key = resp.a1_key;
             data.sigs.no_pic_sig = resp.no_pic_sig;
-            data.sigs.a1 = resp.temp_passwd;
             data.account.uin = resp.uin;
             Ok(())
         })?;

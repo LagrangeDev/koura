@@ -34,7 +34,6 @@ pub(crate) struct WLoginSigs {
     pub(crate) a1: Bytes,
     pub(crate) a1_key: [u8; 16],
     pub(crate) no_pic_sig: Bytes,
-    pub(crate) tgtgt_key: [u8; 16],
     pub(crate) ksid: Bytes,
     pub(crate) super_key: Bytes,
     pub(crate) st_key: [u8; 16],
