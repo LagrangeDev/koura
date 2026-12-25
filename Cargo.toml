@@ -33,6 +33,6 @@ tokio-util = "0.7"
 tracing = "0.1"
 koura-core = { version = "0.1.0", path = "koura-core" }
 koura-macros = { version = "0.1.0", path = "koura-macros" }
-koura-media = { version = "0.1.0", path = "koura-media" }
+koura-media = { version = "0.1.0", path = "koura-media", default-features = false }
 koura-proto = { version = "0.1.0", path = "koura-proto" }
 koura-types = { version = "0.1.0", path = "koura-types" }

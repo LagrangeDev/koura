@@ -18,7 +18,7 @@ pub use internment;
 pub use jiff::Timestamp;
 pub use message::{
     At, AtType, BotMessage, Element, Image, ImageFormat, MessageChain, QFace, Roshambo, SuperFace,
-    Text, Voice,
+    Text, Video, Voice,
 };
 
 pub type InternedStr = internment::ArcIntern<String>;

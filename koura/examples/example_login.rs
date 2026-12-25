@@ -74,6 +74,14 @@ async fn on_group_message(ctx: Context, msg: GroupMessageEvent) -> anyhow::Resul
             Element::At(at) => {
                 info!("At:{:?}", at)
             }
+            Element::Video(video) => {
+                info!("Video:{:?}", video);
+                let url = ctx
+                    .bot()
+                    .get_group_video_download_url(msg.group_uin, video)
+                    .await?;
+                info!("video url: {}", url);
+            }
             _ => {}
         }
     }
@@ -173,6 +181,11 @@ async fn on_private_message(ctx: Context, msg: PrivateMessageEvent) -> anyhow::R
                 info!("Voice:{:?}", voice);
                 let url_res = bot.get_private_voice_download_url(msg.uin, voice).await;
                 info!("url_res: {:?}", url_res);
+            }
+            Element::Video(video) => {
+                info!("Video:{:?}", video);
+                let url_res = bot.get_private_video_download_url(msg.uin, video).await;
+                info!("video url_res: {:?}", url_res);
             }
             _ => {}
         }
