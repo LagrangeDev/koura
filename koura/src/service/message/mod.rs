@@ -3,6 +3,8 @@ mod image_upload;
 mod poke;
 mod send_message;
 mod utils;
+mod video_download;
+mod video_upload;
 mod voice_download;
 mod voice_upload;
 
@@ -10,7 +12,7 @@ use std::future::Future;
 
 use crate::{
     common::Bot,
-    message::{Image, LocalImage, LocalVoice, MessageChain, Voice},
+    message::{Image, LocalImage, LocalVideo, LocalVoice, MessageChain, Video, Voice},
     service::ServiceContext,
 };
 
@@ -54,6 +56,17 @@ pub trait MessageServiceExt {
         group: i64,
         voice: &Voice,
     ) -> impl Future<Output = anyhow::Result<String>> + Send;
+    fn get_private_video_download_url(
+        &self,
+        uin: i64,
+        uid: String,
+        video: &Video,
+    ) -> impl Future<Output = anyhow::Result<String>> + Send;
+    fn get_group_video_download_url(
+        &self,
+        group: i64,
+        video: &Video,
+    ) -> impl Future<Output = anyhow::Result<String>> + Send;
 }
 
 impl MessageServiceExt for ServiceContext {
@@ -66,11 +79,7 @@ impl MessageServiceExt for ServiceContext {
         send_message::send_private_message(self, uin, uid, messages).await
     }
 
-    async fn send_group_message(
-        &self,
-        group: i64,
-        messages: MessageChain,
-    ) -> anyhow::Result<u64> {
+    async fn send_group_message(&self, group: i64, messages: MessageChain) -> anyhow::Result<u64> {
         send_message::send_group_message(self, group, messages).await
     }
 
@@ -114,6 +123,23 @@ impl MessageServiceExt for ServiceContext {
         voice: &Voice,
     ) -> anyhow::Result<String> {
         voice_download::get_group_voice_download_url(self, group, voice).await
+    }
+
+    async fn get_private_video_download_url(
+        &self,
+        uin: i64,
+        uid: String,
+        video: &Video,
+    ) -> anyhow::Result<String> {
+        video_download::get_private_video_download_url(self, uin, uid, video).await
+    }
+
+    async fn get_group_video_download_url(
+        &self,
+        group: i64,
+        video: &Video,
+    ) -> anyhow::Result<String> {
+        video_download::get_group_video_download_url(self, group, video).await
     }
 }
 
@@ -175,25 +201,37 @@ pub trait MessageBotExt {
         group: i64,
         voice: &Voice,
     ) -> impl Future<Output = anyhow::Result<String>> + Send;
+    fn upload_private_video(
+        &self,
+        uin: i64,
+        video: LocalVideo,
+    ) -> impl Future<Output = anyhow::Result<Video>> + Send;
+    fn upload_group_video(
+        &self,
+        group: i64,
+        video: LocalVideo,
+    ) -> impl Future<Output = anyhow::Result<Video>> + Send;
+    fn get_private_video_download_url(
+        &self,
+        uin: i64,
+        video: &Video,
+    ) -> impl Future<Output = anyhow::Result<String>> + Send;
+    fn get_group_video_download_url(
+        &self,
+        group: i64,
+        video: &Video,
+    ) -> impl Future<Output = anyhow::Result<String>> + Send;
 }
 
 impl MessageBotExt for Bot {
-    async fn send_private_message(
-        &self,
-        uin: i64,
-        messages: MessageChain,
-    ) -> anyhow::Result<u64> {
+    async fn send_private_message(&self, uin: i64, messages: MessageChain) -> anyhow::Result<u64> {
         let uid = self.resolve_uid_required(uin)?.to_string();
         self.service()
             .send_private_message(uin, uid, messages)
             .await
     }
 
-    async fn send_group_message(
-        &self,
-        group: i64,
-        messages: MessageChain,
-    ) -> anyhow::Result<u64> {
+    async fn send_group_message(&self, group: i64, messages: MessageChain) -> anyhow::Result<u64> {
         self.service().send_group_message(group, messages).await
     }
 
@@ -260,6 +298,35 @@ impl MessageBotExt for Bot {
     ) -> anyhow::Result<String> {
         self.service()
             .get_group_voice_download_url(group, voice)
+            .await
+    }
+
+    async fn upload_private_video(&self, uin: i64, video: LocalVideo) -> anyhow::Result<Video> {
+        video_upload::bot_upload_private_video(self, uin, video).await
+    }
+
+    async fn upload_group_video(&self, group: i64, video: LocalVideo) -> anyhow::Result<Video> {
+        video_upload::bot_upload_group_video(self, group, video).await
+    }
+
+    async fn get_private_video_download_url(
+        &self,
+        uin: i64,
+        video: &Video,
+    ) -> anyhow::Result<String> {
+        let uid = self.resolve_uid_required(uin)?.to_string();
+        self.service()
+            .get_private_video_download_url(uin, uid, video)
+            .await
+    }
+
+    async fn get_group_video_download_url(
+        &self,
+        group: i64,
+        video: &Video,
+    ) -> anyhow::Result<String> {
+        self.service()
+            .get_group_video_download_url(group, video)
             .await
     }
 }

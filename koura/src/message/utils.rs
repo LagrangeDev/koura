@@ -1,16 +1,11 @@
-#[cfg(feature = "media-probe")]
 use std::io::Read;
 
-#[cfg(feature = "media-probe")]
 use digest::Digest;
 use koura_proto::service::highway::v2::{FileInfo, IndexNode, MsgInfo};
-#[cfg(feature = "media-probe")]
 use md5::Md5;
 use prost::Message;
-#[cfg(feature = "media-probe")]
 use sha1::Sha1;
 
-#[cfg(feature = "media-probe")]
 pub(crate) fn hash_reader<R: Read>(reader: &mut R) -> std::io::Result<(usize, [u8; 16], [u8; 20])> {
     let mut md5_hasher = Md5::new();
     let mut sha1_hasher = Sha1::new();

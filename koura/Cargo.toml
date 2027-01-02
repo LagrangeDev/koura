@@ -7,6 +7,7 @@ edition.workspace = true
 default = ["macros", "media-probe"]
 macros = ["koura-core/macros"]
 media-probe = ["dep:koura-media"]
+video-probe = ["media-probe", "koura-media/ffmpeg", "koura-media/image"]
 opentelemetry = ["dep:opentelemetry", "koura-core/opentelemetry"]
 
 [dependencies]
@@ -47,7 +48,7 @@ tokio-util = { workspace = true, features = ["full"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
-koura-media = { workspace = true, features = ["ffmpeg-static", "tokio"] }
+koura-media = { workspace = true, features = ["ffmpeg-static", "image", "silk", "tracing", "voice-inspect", "tokio"] }
 opentelemetry-appender-tracing = "0.31.1"
 opentelemetry-otlp = "0.31.0"
 opentelemetry_sdk = { version = "0.31.0", features = ["rt-tokio"] }

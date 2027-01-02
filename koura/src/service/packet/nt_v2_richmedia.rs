@@ -10,14 +10,32 @@ pub(crate) fn build_upload_request<M: RichMedia>(
     file_info: FileInfo,
     ext_biz_info: ExtBizInfo,
 ) -> anyhow::Result<Ntv2RichMediaReq> {
+    build_upload_request_with_sub_files::<M>(scene, file_info, Vec::new(), ext_biz_info)
+}
+
+pub(crate) fn build_upload_request_with_sub_files<M: RichMedia>(
+    scene: Scene,
+    file_info: FileInfo,
+    sub_files: Vec<(u32, FileInfo)>,
+    ext_biz_info: ExtBizInfo,
+) -> anyhow::Result<Ntv2RichMediaReq> {
     let scene_type = scene.business_type();
+    let mut upload_info = Vec::with_capacity(1 + sub_files.len());
+    upload_info.push(UploadInfo {
+        file_info: Some(file_info),
+        sub_file_type: Some(0),
+    });
+    for (sub_file_type, sub_file_info) in sub_files {
+        upload_info.push(UploadInfo {
+            file_info: Some(sub_file_info),
+            sub_file_type: Some(sub_file_type),
+        });
+    }
+
     let req = Ntv2RichMediaReq {
         req_head: Some(build_head::<M>(100, scene)),
         upload: Some(UploadReq {
-            upload_info: vec![UploadInfo {
-                file_info: Some(file_info),
-                sub_file_type: Some(0),
-            }],
+            upload_info,
             try_fast_upload_completed: Some(true),
             srv_send_msg: Some(false),
             client_random_id: Some(rand::random()),

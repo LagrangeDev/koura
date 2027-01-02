@@ -2,6 +2,7 @@ mod at;
 mod face;
 mod image;
 mod text;
+mod video;
 mod voice;
 
 use std::{
@@ -18,6 +19,7 @@ pub use crate::message::{
     face::{QFace, Roshambo, SuperFace},
     image::{Image, ImageFormat},
     text::Text,
+    video::Video,
     voice::Voice,
 };
 
@@ -29,6 +31,7 @@ pub enum Element {
     SuperFace(SuperFace),
     Image(Image),
     Voice(Voice),
+    Video(Video),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -113,6 +116,11 @@ impl MessageChain {
 
     pub fn voice(mut self, voice: Voice) -> Self {
         self.push(Element::Voice(voice));
+        self
+    }
+
+    pub fn video(mut self, video: Video) -> Self {
+        self.push(Element::Video(video));
         self
     }
 
