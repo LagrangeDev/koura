@@ -16,7 +16,7 @@ pub struct OidbError {
     pub message: String,
 }
 
-pub(crate) fn encode(command: u32, service: u32, account_type: u32, req: Bytes) -> Bytes {
+pub fn encode(command: u32, service: u32, account_type: u32, req: Bytes) -> Bytes {
     let oidb = Oidb {
         command: Some(command),
         service_type: Some(service),
@@ -27,7 +27,7 @@ pub(crate) fn encode(command: u32, service: u32, account_type: u32, req: Bytes) 
     oidb.encode_to_vec().into()
 }
 
-pub(crate) fn decode(data: Bytes) -> anyhow::Result<Bytes> {
+pub fn decode(data: Bytes) -> anyhow::Result<Bytes> {
     let oidb = Oidb::decode(data)?;
     if oidb.result.unwrap_or_default() != 0 {
         anyhow::bail!(OidbError {
@@ -46,6 +46,8 @@ pub trait OidbCommandMarker: CommandMarker {
 
 pub trait OidbService<Req: Send + 'static>: OidbCommandMarker + 'static {
     type Response: Send + 'static;
+    const ENCRYPT_TYPE: EncryptType = EncryptType::D2;
+    const REQUEST_TYPE: RequestType = RequestType::D2Auth;
     const SUPPORT_PROTOCOLS: ProtocolSet;
 
     fn encode(req: Req, env: &PacketEnv<'_>) -> anyhow::Result<Bytes>;
@@ -55,8 +57,8 @@ pub trait OidbService<Req: Send + 'static>: OidbCommandMarker + 'static {
 impl<Req: Send + 'static, S: OidbService<Req>> Service<Req> for S {
     type Response = S::Response;
     const METADATA: Metadata = Metadata {
-        encrypt_type: EncryptType::D2,
-        request_type: RequestType::D2Auth,
+        encrypt_type: S::ENCRYPT_TYPE,
+        request_type: S::REQUEST_TYPE,
         support_protocols: S::SUPPORT_PROTOCOLS,
     };
 
@@ -79,6 +81,8 @@ impl<Req: Send + 'static, S: OidbService<Req>> Service<Req> for S {
 
 pub trait OidbServiceRequest: OidbCommandMarker + Send + 'static {
     type Response: Send + 'static;
+    const ENCRYPT_TYPE: EncryptType = EncryptType::D2;
+    const REQUEST_TYPE: RequestType = RequestType::D2Auth;
     const SUPPORT_PROTOCOLS: ProtocolSet;
 
     fn encode(self, env: &PacketEnv<'_>) -> anyhow::Result<Bytes>;
@@ -88,8 +92,8 @@ pub trait OidbServiceRequest: OidbCommandMarker + Send + 'static {
 impl<T: OidbServiceRequest> ServiceRequest for T {
     type Response = T::Response;
     const METADATA: Metadata = Metadata {
-        encrypt_type: EncryptType::D2,
-        request_type: RequestType::D2Auth,
+        encrypt_type: T::ENCRYPT_TYPE,
+        request_type: T::REQUEST_TYPE,
         support_protocols: T::SUPPORT_PROTOCOLS,
     };
 

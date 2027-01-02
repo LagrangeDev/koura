@@ -1,5 +1,5 @@
 mod context;
-mod oidb;
+pub mod oidb;
 mod sso_packet;
 
 use std::{fmt::Debug, future::Future, marker::PhantomData};

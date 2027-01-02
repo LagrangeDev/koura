@@ -153,7 +153,7 @@ impl SessionManager {
 
     /// Atomically mutates [`SessionData`] and syncs the projected [`SsoAuth`].
     /// If `f` returns `Err`, neither `data` nor `sso_auth` is modified.
-    pub(crate) fn update<F>(&self, f: F) -> anyhow::Result<Arc<SessionData>>
+    pub fn update<F>(&self, f: F) -> anyhow::Result<Arc<SessionData>>
     where
         F: FnOnce(&mut SessionData) -> anyhow::Result<()>,
     {
@@ -169,7 +169,7 @@ impl SessionManager {
 
     /// Atomically updates [`SessionData`], syncs [`SsoAuth`], and emits [`SessionUpdated`] with
     /// the resulting immutable snapshot.
-    pub(crate) fn commit<F>(&self, bot: &Bot, f: F) -> anyhow::Result<Arc<SessionData>>
+    pub fn commit<F>(&self, bot: &Bot, f: F) -> anyhow::Result<Arc<SessionData>>
     where
         F: FnOnce(&mut SessionData) -> anyhow::Result<()>,
     {

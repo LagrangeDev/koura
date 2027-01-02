@@ -6,7 +6,7 @@ pub mod system;
 pub use koura_core::service::{
     CommandMarker, DecodeError, DispatchRequest, EncryptType, Metadata, OidbCommandMarker,
     OidbError, OidbService, OidbServiceRequest, PacketEnv, RequestType, Service, ServiceAction,
-    ServiceContext, ServiceRequest, SsoError, SsoPacket, UnsupportedProtocolError,
+    ServiceContext, ServiceRequest, SsoError, SsoPacket, UnsupportedProtocolError, oidb,
 };
 #[doc(hidden)]
 pub use koura_core::service::__private;
